@@ -125,13 +125,13 @@ npm run codex
 
 ### ひと言で起動する（任意）
 
-VOICEVOX の起動、前のサーバーの停止、`npm run codex` をまとめて `yomiage` の一語で行えるようにできます。一度だけ、ターミナルで次を実行します。1行目の `YOMIAGE_DIR` は、このリポジトリを置いた場所に合わせてください（GitHub Desktop の既定は `~/Documents/GitHub/` の下です）。
+VOICEVOX の起動、前のサーバーの停止、`npm run codex` をまとめて `yomiage` の一語で行えるようにできます。一度だけ、ターミナルで次を実行します。`YOMIAGE_DIR` の行は、このリポジトリを置いた場所に合わせてください（ここではホームの直下 `~/voicevox-bridge-for-chatgpt-claude` に置く前提です）。
 
 ```sh
 cat >> ~/.zshrc <<'EOF'
 
 # Codex の会話を VOICEVOX で読み上げる（VOICEVOX 起動 → 古いサーバー停止 → 起動）
-YOMIAGE_DIR=~/Documents/GitHub/voicevox-bridge-for-chatgpt-claude
+YOMIAGE_DIR=~/voicevox-bridge-for-chatgpt-claude
 yomiage() {
   open -g -a VOICEVOX
   echo "VOICEVOX の起動を待っています…"
