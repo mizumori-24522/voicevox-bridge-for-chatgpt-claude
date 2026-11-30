@@ -5,6 +5,7 @@ node_modules
 # （Tampermonkey の自動更新がこの URL を見に行くため）
 dist/*
 !dist/voicevox-bridge.user.js
+companion/dist/
 
 # 自分の Mac 専用の開発用シム（ローカルの絶対パスを含む）
 dev-shim.user.js

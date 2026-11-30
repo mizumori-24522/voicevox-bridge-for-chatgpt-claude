@@ -8,6 +8,18 @@ import {
 const opts = DEFAULT_SANITIZE_OPTIONS;
 
 describe('sanitizeMarkdown', () => {
+  it('reads fenced code without the language label when code reading is enabled', () => {
+    expect(sanitizeMarkdown('説明\n```ts\nconst value = 1;\n```', { ...opts, codeMode: 'read' }))
+      .toBe('説明\nconst value = 1;');
+  });
+
+  it('applies the selected Markdown table reading mode', () => {
+    const answer = '前\n\n| 項目 | 値 |\n| --- | ---: |\n| 残り | 3 |\n\n後';
+    expect(sanitizeMarkdown(answer, { ...opts, tableMode: 'announce' })).toBe('前\n表があります。\n後');
+    expect(sanitizeMarkdown(answer, { ...opts, tableMode: 'skip' })).toBe('前\n後');
+    expect(sanitizeMarkdown(answer, { ...opts, tableMode: 'read' })).toBe('前\n項目、値\n残り、3\n後');
+  });
+
   it('strips bold markers', () => {
     expect(sanitizeMarkdown('**重要**', opts)).toBe('重要');
   });

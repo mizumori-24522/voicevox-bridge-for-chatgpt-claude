@@ -196,11 +196,26 @@ export function sanitizeMarkdown(input: string, opts: SanitizeOptions): string {
   // フェンス付きコードブロック（未閉じも含む）
   let fenceCount = 0;
   t = t.replace(/```([\s\S]*?)(?:```|$)/g, (_m, body: string) => {
+    if (opts.codeMode === 'read') return `\n${body.replace(/^[^\r\n]*\r?\n/, '')}\n`;
     fenceCount++;
     if (opts.codeMode === 'skip') return '\n';
     if (opts.codeMode === 'announce-once' && fenceCount > 1) return '\n';
     return isDiagram(body) ? '\nここに図があります。\n' : '\nここにコードがあります。\n';
   });
+
+  // Markdown の表はヘッダー直下の区切り行で判定する。
+  t = t.replace(
+    /^([^\r\n]*\|[^\r\n]*)\r?\n[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*((?:\r?\n[^\r\n]*\|[^\r\n]*)*)/gm,
+    (_match, heading: string, rows: string) => {
+      if (opts.tableMode === 'skip') return '\n';
+      if (opts.tableMode === 'announce') return '\n表があります。\n';
+      const lines = [heading, ...rows.trim().split(/\r?\n/)];
+      const spokenRows = lines.map((row) =>
+        row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim()).join('、'),
+      );
+      return `\n${spokenRows.join('\n')}\n`;
+    },
+  );
 
   // インラインコード
   t = t.replace(/`([^`\n]+)`/g, (_m, code: string) =>

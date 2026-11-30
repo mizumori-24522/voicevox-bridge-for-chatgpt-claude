@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.2.0
+// @version      1.2.1
 // @author       mizumori-24522
 // @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
@@ -321,7 +321,6 @@
       this.synthRunning = false;
       this.playRunning = false;
       this.currentAudio = null;
-      this.currentUrl = null;
       this.finishCurrent = null;
       this.paused = false;
       this.abortController = null;
@@ -358,13 +357,13 @@
       this.paused = false;
       log("Playback", "resume");
       const audio = this.currentAudio;
+      const finish = this.finishCurrent;
       if (audio) {
         audio.play().catch((e) => {
-          var _a;
           if (this.paused || this.currentAudio !== audio) return;
           warn("Playback", "resume rejected", e);
           this.deps.onError("再生がブロックされました。ページを一度クリックしてください");
-          (_a = this.finishCurrent) == null ? void 0 : _a.call(this);
+          finish == null ? void 0 : finish();
         });
       }
       this.notify();
@@ -378,11 +377,12 @@
       this.paused = false;
       this.textQueue = [];
       this.audioQueue = [];
-      (_a = this.abortController) == null ? void 0 : _a.abort();
+      const pendingSynthesis = this.abortController;
       this.abortController = null;
-      this.teardownAudio();
       this.synthRunning = false;
       this.playRunning = false;
+      (_a = this.finishCurrent) == null ? void 0 : _a.call(this);
+      pendingSynthesis == null ? void 0 : pendingSynthesis.abort();
       this.notify();
       log("Playback", "stopAll");
       this.emit();
@@ -418,20 +418,6 @@
         setTimeout(finish, WAIT_TIMEOUT_MS);
       });
     }
-    teardownAudio() {
-      if (this.currentAudio) {
-        this.currentAudio.onended = null;
-        this.currentAudio.onerror = null;
-        this.currentAudio.pause();
-        this.currentAudio.src = "";
-        this.currentAudio = null;
-      }
-      this.finishCurrent = null;
-      if (this.currentUrl) {
-        URL.revokeObjectURL(this.currentUrl);
-        this.currentUrl = null;
-      }
-    }
     /** 先読みしながらテキストを音声へ変換し続ける */
     async synthLoop() {
       if (this.synthRunning) return;
@@ -446,18 +432,19 @@
           }
           const styleId = this.textQueue[0].styleId ?? this.deps.getStyleId();
           if (styleId === null) {
-            this.deps.onError("話者が選択されていません");
             this.textQueue = [];
+            this.deps.onError("話者が選択されていません");
             break;
           }
           const { text } = this.textQueue.shift();
-          this.abortController = new AbortController();
+          const controller = new AbortController();
+          this.abortController = controller;
           try {
             const wav = await this.deps.client.synthesize(
               text,
               styleId,
               this.deps.getParams(),
-              this.abortController.signal
+              controller.signal
             );
             if (gen !== this.generation) break;
             this.audioQueue.push(wav);
@@ -467,18 +454,20 @@
           } catch (e) {
             if (e instanceof AbortError || gen !== this.generation) break;
             warn("Playback", "synthesis failed", e);
-            this.deps.onError(describeError(e));
             this.textQueue = [];
+            this.deps.onError(describeError(e));
             break;
           } finally {
-            this.abortController = null;
+            if (this.abortController === controller) this.abortController = null;
           }
         }
       } finally {
-        this.synthRunning = false;
-        this.notify();
-        this.emit();
-        if (gen === this.generation && this.textQueue.length > 0) void this.synthLoop();
+        if (gen === this.generation) {
+          this.synthRunning = false;
+          this.notify();
+          this.emit();
+          if (gen === this.generation && this.textQueue.length > 0) void this.synthLoop();
+        }
       }
     }
     /** 合成済みの音声を 1 本ずつ順番に再生し続ける */
@@ -503,9 +492,11 @@
           await this.play(wav, gen);
         }
       } finally {
-        this.playRunning = false;
-        this.emit();
-        if (gen === this.generation && this.audioQueue.length > 0) void this.playLoop();
+        if (gen === this.generation) {
+          this.playRunning = false;
+          this.emit();
+          if (gen === this.generation && this.audioQueue.length > 0) void this.playLoop();
+        }
       }
     }
     play(wav, gen) {
@@ -513,28 +504,36 @@
         if (gen !== this.generation) return resolve();
         const url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
         const audio = new Audio(url);
-        this.currentAudio = audio;
-        this.currentUrl = url;
-        this.emit();
         let finished = false;
         const finish = () => {
           if (finished) return;
           finished = true;
-          if (this.currentAudio === audio) this.teardownAudio();
-          else URL.revokeObjectURL(url);
-          this.notify();
-          this.emit();
+          audio.onended = null;
+          audio.onerror = null;
+          audio.pause();
+          audio.src = "";
+          URL.revokeObjectURL(url);
+          this.currentAudio = null;
+          this.finishCurrent = null;
+          if (gen === this.generation) {
+            this.notify();
+            this.emit();
+          }
           resolve();
         };
+        this.currentAudio = audio;
         this.finishCurrent = finish;
         audio.onended = finish;
         audio.onerror = () => {
+          if (finished) return;
           warn("Playback", "audio playback failed");
           this.deps.onError("音声の再生に失敗しました");
           finish();
         };
+        this.emit();
+        if (finished) return;
         audio.play().catch((e) => {
-          if (this.paused && this.currentAudio === audio) return;
+          if (finished || this.paused) return;
           warn("Playback", "play() rejected", e);
           this.deps.onError("再生がブロックされました。ページを一度クリックしてください");
           finish();
@@ -2108,19 +2107,25 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
 }
 `;
   class UiPanel {
-    constructor(settings, cb) {
+    constructor(settings, cb, container) {
       this.settings = settings;
       this.cb = cb;
+      this.container = container;
       this.collapsed = false;
       this.host = document.createElement("div");
       this.host.id = "voicevox-bridge-root";
       this.root = this.host.attachShadow({ mode: "open" });
       this.render();
-      document.body.appendChild(this.host);
+      if (container) this.host.classList.add("embedded");
+      (container ?? document.body).appendChild(this.host);
     }
     render() {
       const style = document.createElement("style");
-      style.textContent = CSS + PICKER_CSS;
+      style.textContent = CSS + PICKER_CSS + `
+      :host(.embedded) .panel { position: static; width: auto; box-shadow: none; }
+      :host(.embedded) .chat-only { display: none; }
+      :host(.embedded) .picker { right: 16px; width: min(460px, calc(100vw - 32px)); }
+    `;
       const panel = document.createElement("div");
       panel.className = "panel";
       panel.innerHTML = `
@@ -2131,7 +2136,7 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       </div>
       <div class="body" id="body">
         <div class="row" id="voiceSlot"></div>
-        <div class="row" title="自分の質問を「🔊 この質問を読む」で読むときの声">
+        <div class="row chat-only" title="自分の質問を「🔊 この質問を読む」で読むときの声">
           <label>質問</label>
           <div class="slot" id="questionVoiceSlot"></div>
         </div>
@@ -2185,13 +2190,13 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
               </select></div>
             <label class="chk" title="ファイル名やパスの中の _ - . / を読み上げます">
               <input type="checkbox" id="readSymbols">記号を読む（_ - . /）</label>
-            <label class="chk"><input type="checkbox" id="readOnOpen">チャットを開いたら最新の回答を読む</label>
+            <label class="chk chat-only"><input type="checkbox" id="readOnOpen">チャットを開いたら最新の回答を読む</label>
             <label class="chk"><input type="checkbox" id="stopOnNew">新しい質問で読み上げ停止</label>
-            <label class="chk" title="「▶ ここから続けて読む」のとき、間の質問も質問用の声で読みます">
+            <label class="chk chat-only" title="「▶ ここから続けて読む」のとき、間の質問も質問用の声で読みます">
               <input type="checkbox" id="contQuestions">続けて読むとき、質問も読む</label>
-            <label class="chk" title="返答中に文章がしばらく出てこないとき、声で知らせます">
+            <label class="chk chat-only" title="返答中に文章がしばらく出てこないとき、声で知らせます">
               <input type="checkbox" id="thinking">長考中は「考え中です」と知らせる</label>
-            <div class="row"><label title="文章が止まってから「考え中です」と言うまでの秒数">考え中</label>
+            <div class="row chat-only"><label title="文章が止まってから「考え中です」と言うまでの秒数">考え中</label>
               <input type="number" id="thinkingSec" min="3" max="120" step="1" style="flex:none;width:52px">
               <span style="font-size:11px">秒たったら知らせる</span></div>
             <label class="chk"><input type="checkbox" id="debug">デバッグログ</label>
@@ -2372,7 +2377,7 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
      */
     ensureMounted() {
       if (!document.body.contains(this.host)) {
-        document.body.appendChild(this.host);
+        (this.container ?? document.body).appendChild(this.host);
       }
     }
     destroy() {

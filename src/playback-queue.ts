@@ -37,8 +37,7 @@ export class PlaybackQueue {
   private synthRunning = false;
   private playRunning = false;
   private currentAudio: HTMLAudioElement | null = null;
-  private currentUrl: string | null = null;
-  /** 今の文を読み終えたことにして次へ進む。再開に失敗したときに使う */
+  /** 今の音声を片付けて、再生を待っているループを起こす。 */
   private finishCurrent: (() => void) | null = null;
   private paused = false;
   private abortController: AbortController | null = null;
@@ -79,12 +78,13 @@ export class PlaybackQueue {
     this.paused = false;
     log('Playback', 'resume');
     const audio = this.currentAudio;
+    const finish = this.finishCurrent;
     if (audio) {
       audio.play().catch((e) => {
         if (this.paused || this.currentAudio !== audio) return;
         warn('Playback', 'resume rejected', e);
         this.deps.onError('再生がブロックされました。ページを一度クリックしてください');
-        this.finishCurrent?.();
+        finish?.();
       });
     }
     this.notify();
@@ -98,11 +98,12 @@ export class PlaybackQueue {
     this.paused = false;
     this.textQueue = [];
     this.audioQueue = [];
-    this.abortController?.abort();
+    const pendingSynthesis = this.abortController;
     this.abortController = null;
-    this.teardownAudio();
     this.synthRunning = false;
     this.playRunning = false;
+    this.finishCurrent?.();
+    pendingSynthesis?.abort();
     this.notify();
     log('Playback', 'stopAll');
     this.emit();
@@ -150,21 +151,6 @@ export class PlaybackQueue {
     });
   }
 
-  private teardownAudio(): void {
-    if (this.currentAudio) {
-      this.currentAudio.onended = null;
-      this.currentAudio.onerror = null;
-      this.currentAudio.pause();
-      this.currentAudio.src = '';
-      this.currentAudio = null;
-    }
-    this.finishCurrent = null;
-    if (this.currentUrl) {
-      URL.revokeObjectURL(this.currentUrl);
-      this.currentUrl = null;
-    }
-  }
-
   /** 先読みしながらテキストを音声へ変換し続ける */
   private async synthLoop(): Promise<void> {
     if (this.synthRunning) return;
@@ -182,19 +168,20 @@ export class PlaybackQueue {
 
         const styleId = this.textQueue[0].styleId ?? this.deps.getStyleId();
         if (styleId === null) {
-          this.deps.onError('話者が選択されていません');
           this.textQueue = [];
+          this.deps.onError('話者が選択されていません');
           break;
         }
 
         const { text } = this.textQueue.shift()!;
-        this.abortController = new AbortController();
+        const controller = new AbortController();
+        this.abortController = controller;
         try {
           const wav = await this.deps.client.synthesize(
             text,
             styleId,
             this.deps.getParams(),
-            this.abortController.signal,
+            controller.signal,
           );
           if (gen !== this.generation) break;
           this.audioQueue.push(wav);
@@ -204,18 +191,20 @@ export class PlaybackQueue {
         } catch (e) {
           if (e instanceof AbortError || gen !== this.generation) break;
           warn('Playback', 'synthesis failed', e);
-          this.deps.onError(describeError(e));
           this.textQueue = [];
+          this.deps.onError(describeError(e));
           break;
         } finally {
-          this.abortController = null;
+          if (this.abortController === controller) this.abortController = null;
         }
       }
     } finally {
-      this.synthRunning = false;
-      this.notify();
-      this.emit();
-      if (gen === this.generation && this.textQueue.length > 0) void this.synthLoop();
+      if (gen === this.generation) {
+        this.synthRunning = false;
+        this.notify();
+        this.emit();
+        if (gen === this.generation && this.textQueue.length > 0) void this.synthLoop();
+      }
     }
   }
 
@@ -244,9 +233,11 @@ export class PlaybackQueue {
         await this.play(wav, gen);
       }
     } finally {
-      this.playRunning = false;
-      this.emit();
-      if (gen === this.generation && this.audioQueue.length > 0) void this.playLoop();
+      if (gen === this.generation) {
+        this.playRunning = false;
+        this.emit();
+        if (gen === this.generation && this.audioQueue.length > 0) void this.playLoop();
+      }
     }
   }
 
@@ -256,32 +247,40 @@ export class PlaybackQueue {
 
       const url = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }));
       const audio = new Audio(url);
-      this.currentAudio = audio;
-      this.currentUrl = url;
-      this.emit();
 
       let finished = false;
       const finish = () => {
         if (finished) return;
         finished = true;
-        if (this.currentAudio === audio) this.teardownAudio();
-        else URL.revokeObjectURL(url);
-        this.notify();
-        this.emit();
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.src = '';
+        URL.revokeObjectURL(url);
+        this.currentAudio = null;
+        this.finishCurrent = null;
+        if (gen === this.generation) {
+          this.notify();
+          this.emit();
+        }
         resolve();
       };
+      this.currentAudio = audio;
       this.finishCurrent = finish;
 
       audio.onended = finish;
       audio.onerror = () => {
+        if (finished) return;
         warn('Playback', 'audio playback failed');
         this.deps.onError('音声の再生に失敗しました');
         finish();
       };
+      this.emit();
+      if (finished) return;
 
       audio.play().catch((e) => {
         // 再生が始まる前に一時停止した。この文は捨てず、再開のときに頭から読む
-        if (this.paused && this.currentAudio === audio) return;
+        if (finished || this.paused) return;
         warn('Playback', 'play() rejected', e);
         this.deps.onError('再生がブロックされました。ページを一度クリックしてください');
         finish();

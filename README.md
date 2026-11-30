@@ -99,6 +99,60 @@ ChatGPT Web（chatgpt.com）と Claude Web（claude.ai のチャットと、Clau
 
 VOICEVOX 本体の **「読み方＆アクセント辞書」** がそのまま効きます。`NVIDIA → エヌビディア` のように登録すれば、次の読み上げから反映されます。
 
+## Codex デスクトップの読み上げ
+
+Mac 上の Codex デスクトップの会話も、同じ VOICEVOX パネルで読み上げられます。こちらは Tampermonkey ではなく、この Mac の中で動く小さなサーバーとブラウザのページで読みます。Node.js 22 以降が必要です。
+
+<img src="docs/codex-panel.png" width="720" alt="Codex の読み上げパネル。いちばん新しく動いた会話を自動で追い、進捗と最終回答を一覧に出しながら読み上げている">
+
+```sh
+npm ci
+npm run codex
+```
+
+1. VOICEVOX を起動しておきます。
+2. `npm run codex` を実行すると、既定のブラウザで読み上げパネル（`http://127.0.0.1:43121`）が開きます。
+3. 最初に一度「音声を有効にする」を押します（ブラウザは、一度触ったページでないと音を出せません）。
+4. あとは Codex デスクトップでいつもどおり質問するだけです。いちばん新しく動いた会話を自動で追い、進捗と最終回答をメッセージが確定するたびに読み上げます。
+
+- **会話を固定したいとき**: 「読み上げる会話」で会話を選ぶと、その会話だけを読みます。「自動」に戻すと、また新しく動いた会話を追います。選択はブラウザに保存されます。
+- **過去の回答は読みません**: 追い始めた時点より後のメッセージだけを読みます。追い始めた後に始めた会話は、最初の質問と進捗から読みます。二つの会話を行き来しても、読み直しも取りこぼしもしません。
+- **タブは一つで十分です**: パネルを二つのタブで開くと、後から開いたタブが読み上げを引き継ぎ、前のタブは休止します（「このタブで読む」で取り戻せます）。サーバーを再起動したときは、開いたままのタブが自分でつなぎ直すので、新しいタブは開きません。
+- **Chrome を裏に回しても読み続けます**: 新着はサーバーから届けるので、裏のタブでも遅れません。ただ、Chrome の「メモリセーバー」がタブを眠らせると止まるので、「設定 → パフォーマンス → 常にアクティブにするサイト」に `127.0.0.1:43121` を追加しておくと安心です。
+- **終了するとき**: 起動したターミナルで `Ctrl+C` を押します。ターミナルを閉じても止まります。
+
+ブラウザを自動で開きたくないときは `CODEX_VOICE_OPEN=0 npm run codex`、ポートを変えたいときは `CODEX_VOICE_PORT=43122 npm run codex` で起動します。会話の取得、表示、音声合成はすべてこの Mac の中で行い、外へは送りません。
+
+### ひと言で起動する（任意）
+
+VOICEVOX の起動、前のサーバーの停止、`npm run codex` をまとめて `yomiage` の一語で行えるようにできます。一度だけ、ターミナルで次を実行します。1行目の `YOMIAGE_DIR` は、このリポジトリを置いた場所に合わせてください（GitHub Desktop の既定は `~/Documents/GitHub/` の下です）。
+
+```sh
+cat >> ~/.zshrc <<'EOF'
+
+# Codex の会話を VOICEVOX で読み上げる（VOICEVOX 起動 → 古いサーバー停止 → 起動）
+YOMIAGE_DIR=~/Documents/GitHub/voicevox-bridge-for-chatgpt-claude
+yomiage() {
+  open -g -a VOICEVOX
+  echo "VOICEVOX の起動を待っています…"
+  for i in {1..60}; do
+    curl -s -o /dev/null http://127.0.0.1:50021/version && break
+    sleep 1
+  done
+  local old=$(lsof -t -iTCP:43121 -sTCP:LISTEN)
+  if [ -n "$old" ]; then
+    echo "前の読み上げサーバーを止めます"
+    kill $old
+    sleep 1
+  fi
+  cd "$YOMIAGE_DIR" && npm run codex
+}
+EOF
+source ~/.zshrc
+```
+
+以後はターミナルで `yomiage` と打つだけです。
+
 ## 困ったとき
 
 | 症状 | 対処 |
@@ -153,6 +207,10 @@ src/
     switch-adapter.ts     claude.ai の中で、チャットと /code を URL で切り替える
     chatgpt.ts            ChatGPT の DOM の読み方、ボタンの置き場所
   observer.ts ほか        共通部分
+companion/                Codex デスクトップの読み上げ（npm run codex）
+  server.mjs              ローカルのサーバー。会話ログを見張り、新着をパネルへ届ける。VOICEVOX への中継も
+  rollouts.mjs            Codex の会話ログ（~/.codex/sessions）を読む
+  browser.ts              読み上げパネルのページ。src/ の再生・話者メニュー・パネルをそのまま使う
 tests/
   claude/  chatgpt/       サイトごとのテスト（実物の DOM を写した最小構造）
   *.test.ts               共通部分のテスト

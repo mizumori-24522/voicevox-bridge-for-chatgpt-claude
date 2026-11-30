@@ -79,17 +79,24 @@ export class UiPanel {
   constructor(
     private settings: Settings,
     private cb: UiCallbacks,
+    /** 指定すると、画面の右下に浮かべずにこの要素の中へ置く（Codex の読み上げページ用） */
+    private container?: HTMLElement,
   ) {
     this.host = document.createElement('div');
     this.host.id = 'voicevox-bridge-root';
     this.root = this.host.attachShadow({ mode: 'open' });
     this.render();
-    document.body.appendChild(this.host);
+    if (container) this.host.classList.add('embedded');
+    (container ?? document.body).appendChild(this.host);
   }
 
   private render(): void {
     const style = document.createElement('style');
-    style.textContent = CSS + PICKER_CSS;
+    style.textContent = CSS + PICKER_CSS + `
+      :host(.embedded) .panel { position: static; width: auto; box-shadow: none; }
+      :host(.embedded) .chat-only { display: none; }
+      :host(.embedded) .picker { right: 16px; width: min(460px, calc(100vw - 32px)); }
+    `;
 
     const panel = document.createElement('div');
     panel.className = 'panel';
@@ -101,7 +108,7 @@ export class UiPanel {
       </div>
       <div class="body" id="body">
         <div class="row" id="voiceSlot"></div>
-        <div class="row" title="自分の質問を「🔊 この質問を読む」で読むときの声">
+        <div class="row chat-only" title="自分の質問を「🔊 この質問を読む」で読むときの声">
           <label>質問</label>
           <div class="slot" id="questionVoiceSlot"></div>
         </div>
@@ -155,13 +162,13 @@ export class UiPanel {
               </select></div>
             <label class="chk" title="ファイル名やパスの中の _ - . / を読み上げます">
               <input type="checkbox" id="readSymbols">記号を読む（_ - . /）</label>
-            <label class="chk"><input type="checkbox" id="readOnOpen">チャットを開いたら最新の回答を読む</label>
+            <label class="chk chat-only"><input type="checkbox" id="readOnOpen">チャットを開いたら最新の回答を読む</label>
             <label class="chk"><input type="checkbox" id="stopOnNew">新しい質問で読み上げ停止</label>
-            <label class="chk" title="「▶ ここから続けて読む」のとき、間の質問も質問用の声で読みます">
+            <label class="chk chat-only" title="「▶ ここから続けて読む」のとき、間の質問も質問用の声で読みます">
               <input type="checkbox" id="contQuestions">続けて読むとき、質問も読む</label>
-            <label class="chk" title="返答中に文章がしばらく出てこないとき、声で知らせます">
+            <label class="chk chat-only" title="返答中に文章がしばらく出てこないとき、声で知らせます">
               <input type="checkbox" id="thinking">長考中は「考え中です」と知らせる</label>
-            <div class="row"><label title="文章が止まってから「考え中です」と言うまでの秒数">考え中</label>
+            <div class="row chat-only"><label title="文章が止まってから「考え中です」と言うまでの秒数">考え中</label>
               <input type="number" id="thinkingSec" min="3" max="120" step="1" style="flex:none;width:52px">
               <span style="font-size:11px">秒たったら知らせる</span></div>
             <label class="chk"><input type="checkbox" id="debug">デバッグログ</label>
@@ -345,7 +352,7 @@ export class UiPanel {
    */
   ensureMounted(): void {
     if (!document.body.contains(this.host)) {
-      document.body.appendChild(this.host);
+      (this.container ?? document.body).appendChild(this.host);
     }
   }
 

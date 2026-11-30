@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Codex → VOICEVOX</title>
+    <!-- タブやブックマークで見分けやすいよう、青緑のスピーカーのアイコンを付ける -->
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f7f86'/%3E%3Cpath d='M14 26h8l11-9v30l-11-9h-8z' fill='%23fff'/%3E%3Cpath d='M40 24a11 11 0 0 1 0 16M45 18a19 19 0 0 1 0 28' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Codex → VOICEVOX</h1>
+        <p>Codex デスクトップで新しく動いた会話を自動で追い、進捗と最終回答をメッセージごとに読み上げます。</p>
+      </header>
+      <div class="layout">
+        <section class="conversation" aria-label="Codex の会話">
+          <label for="session">読み上げる会話</label>
+          <div class="session-controls">
+            <select id="session" disabled><option value="">会話を取得しています…</option></select>
+            <button id="refresh" type="button">更新</button>
+          </div>
+          <p id="session-status" role="status">ローカルの会話を探しています。</p>
+          <button id="enable-audio" class="primary" type="button" hidden>音声を有効にする</button>
+          <button id="take-over" class="primary" type="button" hidden>このタブで読む</button>
+          <section class="activity" aria-labelledby="activity-heading">
+            <h2 id="activity-heading">新しいメッセージ</h2>
+            <p id="empty">会話を選ぶと、ここに新しい進捗や回答が表示されます。</p>
+            <ol id="messages"></ol>
+          </section>
+        </section>
+        <aside id="audio-panel" aria-label="VOICEVOX の再生設定"></aside>
+      </div>
+    </main>
+    <script type="module" src="/browser.ts"></script>
+  </body>
+</html>

@@ -187,6 +187,61 @@ describe('PlaybackQueue', () => {
     await tick(120);
     expect(spoken).toContain('新しい。');
   });
+
+  it('keeps replacement synthesis under the new generation’s controller', async () => {
+    const started: string[] = [];
+    const aborted: string[] = [];
+    const { queue } = setup((text, signal) => {
+      started.push(text);
+      return new Promise<ArrayBuffer>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => {
+          aborted.push(text);
+          reject(new AbortError());
+        });
+      });
+    });
+
+    queue.enqueue('切り替え前。');
+    queue.stopAll();
+    queue.enqueue('切り替え後。');
+    await tick(0); // 前回の合成の abort を処理する
+    queue.enqueue('切り替え後の続き。');
+    queue.stopAll();
+
+    expect(started).toEqual(['切り替え前。', '切り替え後。']);
+    expect(aborted).toEqual(['切り替え前。', '切り替え後。']);
+    expect(queue.snapshot.idle).toBe(true);
+  });
+
+  it('ignores a stopped audio rejection while the replacement plays', async () => {
+    FakeAudio.playMs = 40;
+    let rejectOldPlayback!: (error: Error) => void;
+    const play = vi.spyOn(FakeAudio.prototype, 'play').mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => { rejectOldPlayback = reject; }),
+    );
+    const { queue, errors } = setup();
+    try {
+      queue.enqueue('切り替え前。');
+      await tick(0);
+      expect(FakeAudio.instances).toHaveLength(1);
+
+      queue.stopAll();
+      queue.enqueue('切り替え後。');
+      await tick(0);
+      rejectOldPlayback(new Error('AbortError'));
+      await tick(0);
+      queue.enqueue('切り替え後の続き。');
+      await tick(120);
+
+      expect(errors).toEqual([]);
+      expect(FakeAudio.events).toEqual(['play-end', 'play-end']);
+      expect(FakeAudio.maxConcurrent).toBe(1);
+      expect(queue.snapshot.idle).toBe(true);
+    } finally {
+      queue.stopAll();
+      play.mockRestore();
+    }
+  });
 });
 
 describe('PlaybackQueue 一時停止', () => {
