@@ -153,6 +153,42 @@ source ~/.zshrc
 
 以後はターミナルで `yomiage` と打つだけです。
 
+### ログインしたときに聞いてもらう（任意）
+
+Mac にログインすると、ターミナルにドラクエ風のマップと「読み上げを はじめますか？」が出て、「はい」を選ぶと `yomiage` が始まるようにできます。上の `yomiage` を入れたあと、一度だけ次を実行します。
+
+```sh
+zsh ~/voicevox-bridge-for-chatgpt-claude/companion/login-menu/install.sh
+```
+
+↑↓ で選んで Enter（Y / N でも可）。背景のマップは日替わりです。`~/Library/Application Support/voicevox-bridge/` に `background.png` を置くと、その画像が背景になります。やめるときは同じコマンドの末尾に `--uninstall` を付けて実行します。
+
+### 別の Mac で新しい版にする
+
+GitHub Desktop の Pull は、フォルダの中のファイルを新しい版に入れ替えるだけで、その場では何も起動しません。次に起動したときに新しいファイルが読まれて、新しい版で動きます。ただし、リポジトリの外に写して使っているもの（ログイン時のメニュー）は、Pull だけでは入れ替わりません。
+
+**新しい版が出たとき**
+
+1. GitHub のプルリクエストを取り込んだ（Merge した）あと、その Mac の GitHub Desktop で **main を選ぶ → Fetch origin → Pull origin**。Pull で届くのは、いま選んでいるブランチの分だけです
+2. 変わった部分に合わせて、次の表のとおりにします
+
+| 変わった部分 | Pull のあとにすること |
+| --- | --- |
+| Chrome の読み上げ（ChatGPT・claude.ai） | なし。Tampermonkey が GitHub の main から自動で取り込みます（Pull も要りません） |
+| Codex の読み上げ | `yomiage` で起動し直す。起動のたびに組み立て直すので、それだけで新しい版になります |
+| 使う部品（`package.json`） | ターミナルでこのフォルダに移って `npm ci` を一度実行する |
+| ログイン時のメニュー（`companion/login-menu/`） | `install.sh` をもう一度実行する（上の「ログインしたときに聞いてもらう」と同じコマンド） |
+
+どれが変わったか分からないときは、`npm ci` と `install.sh` を両方実行しても問題ありません。`install.sh` を実行すると、その場でメニューが一度出ることがあります。「いいえ」で閉じて構いません。
+
+**その Mac で初めて使うとき（一度だけ）**
+
+1. GitHub Desktop で **File → Clone Repository** から、このリポジトリをホームの直下（`~/voicevox-bridge-for-chatgpt-claude`）に置く
+2. VOICEVOX と Node.js 22 以降を入れる
+3. ターミナルで `cd ~/voicevox-bridge-for-chatgpt-claude && npm ci` を実行する（部品の `node_modules` は Git に入っていないため）
+4. 上の「ひと言で起動する」で `yomiage` を入れる
+5. ログイン時のメニューも使うなら、上の「ログインしたときに聞いてもらう」の `install.sh` を実行する
+
 ## 困ったとき
 
 | 症状 | 対処 |
