@@ -153,6 +153,16 @@ source ~/.zshrc
 
 以後はターミナルで `yomiage` と打つだけです。
 
+### ログインしたときに聞いてもらう（任意）
+
+Mac にログインすると、ターミナルにドラクエ風のマップと「読み上げを はじめますか？」が出て、「はい」を選ぶと `yomiage` が始まるようにできます。上の `yomiage` を入れたあと、一度だけ次を実行します。
+
+```sh
+zsh ~/voicevox-bridge-for-chatgpt-claude/companion/login-menu/install.sh
+```
+
+↑↓ で選んで Enter（Y / N でも可）。背景のマップは日替わりです。`~/Library/Application Support/voicevox-bridge/` に `background.png` を置くと、その画像が背景になります。やめるときは同じコマンドの末尾に `--uninstall` を付けて実行します。
+
 ## 困ったとき
 
 | 症状 | 対処 |
