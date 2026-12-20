@@ -30,6 +30,8 @@ import type { AssistantMessage, Site, SiteAdapter } from './types';
 type Role = 'assistant' | 'user';
 
 const UNIT_SEL = '[data-content-search-unit-key]';
+const TURN_KEY_SEL = '[data-content-search-turn-key]';
+const TURN_KEY_UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const TURN_SEL = '[data-turn]';
 const TURN_FALLBACK_SEL = '[data-testid^="conversation-turn-"]';
 const ASSISTANT_SEL = '[data-message-author-role="assistant"]';
@@ -57,6 +59,8 @@ function textKey(el: Element): string {
 }
 
 export class ChatGptAdapter implements SiteAdapter {
+  constructor(private readonly doc: Document = document) {}
+
   /** 会話の URL は /c/<id>。新規チャット（/）は会話未確定なので null */
   conversationKey(pathname: string): string | null {
     const m = pathname.match(/\/c\/([^/]+)/);
@@ -64,13 +68,12 @@ export class ChatGptAdapter implements SiteAdapter {
   }
 
   getObserverRoot(): HTMLElement {
-    const main = document.querySelector('main');
-    return (main as HTMLElement | null) ?? document.body;
+    return this.doc.querySelector('main') ?? this.doc.body;
   }
 
   /** 新構造の発言単位。無ければ空配列 */
   private units(role: Role): HTMLElement[] {
-    return Array.from(document.querySelectorAll<HTMLElement>(UNIT_SEL)).filter(
+    return Array.from(this.doc.querySelectorAll<HTMLElement>(UNIT_SEL)).filter(
       (u) => unitRole(u) === role,
     );
   }
@@ -95,7 +98,7 @@ export class ChatGptAdapter implements SiteAdapter {
   userTurns(): HTMLElement[] {
     const units = this.units('user');
     if (units.length > 0) return units;
-    return Array.from(document.querySelectorAll<HTMLElement>(USER_SEL));
+    return Array.from(this.doc.querySelectorAll<HTMLElement>(USER_SEL));
   }
 
   /** 質問の発言から本文要素を取り出す（添付やボタン列、吹き出しに足された時刻などは含めない） */
@@ -109,7 +112,7 @@ export class ChatGptAdapter implements SiteAdapter {
     if (units.length > 0) {
       const unit = units[units.length - 1];
       return {
-        id: this.unitMessageId(unit, units.length - 1),
+        id: this.unitMessageId(unit) ?? `${this.doc.location?.pathname ?? ''}:assistant-${units.length - 1}`,
         element: unit,
         content: this.findContentRoot(unit),
       };
@@ -119,6 +122,24 @@ export class ChatGptAdapter implements SiteAdapter {
     if (!turn) return null;
     const message = this.messageOf(turn, 'assistant');
     return { id: this.legacyTurnId(turn, message), element: message, content: this.findContentRoot(message) };
+  }
+
+  /** 描画済みの回答を出現順に返す。再読み込みで変わりうる仮の ID は使わない。 */
+  getVisibleAssistantMessages(): AssistantMessage[] {
+    const turns = this.assistantTurns();
+    const elements = turns.length > 0 ? turns : this.doc.querySelectorAll<HTMLElement>(ASSISTANT_SEL);
+    const messages: AssistantMessage[] = [];
+    for (const turn of elements) {
+      const element = this.messageOf(turn, 'assistant');
+      const content = this.findContentRoot(element);
+      if (!content.textContent?.trim()) continue;
+
+      const id = turn.matches(UNIT_SEL)
+        ? this.unitMessageId(turn) ?? this.stableUnitTurnId(turn)
+        : this.legacyStableId(turn, element);
+      if (id) messages.push({ id, element, content });
+    }
+    return messages;
   }
 
   getLatestUserMessageId(): string | null {
@@ -137,13 +158,18 @@ export class ChatGptAdapter implements SiteAdapter {
    * 新構造の回答 ID。メッセージ ID を最優先する。
    * ターンの鍵（unit-key）は fallback-turn-N → UUID と途中で変わるので使わない。
    */
-  private unitMessageId(unit: HTMLElement, index: number): string {
+  private unitMessageId(unit: HTMLElement): string | null {
     const ids = unit.getAttribute('data-chatgpt-search-message-ids')?.trim();
     if (ids) return `msg:${ids.split(/\s+/)[0]}`;
     const sel = unit.querySelector('[data-chatgpt-selection-message-id]');
-    const selId = sel?.getAttribute('data-chatgpt-selection-message-id');
+    const selId = sel?.getAttribute('data-chatgpt-selection-message-id')?.trim();
     if (selId) return `msg:${selId}`;
-    return `${location.pathname}:assistant-${index}`;
+    return null;
+  }
+
+  private stableUnitTurnId(unit: HTMLElement): string | null {
+    const key = unit.closest(TURN_KEY_SEL)?.getAttribute('data-content-search-turn-key') ?? '';
+    return TURN_KEY_UUID.test(key) ? `turn:${key}` : null;
   }
 
   private messageOf(turn: HTMLElement, role: Role): HTMLElement {
@@ -154,9 +180,9 @@ export class ChatGptAdapter implements SiteAdapter {
   // ---- 旧構造 ----
 
   private legacyTurns(): HTMLElement[] {
-    const byTurn = document.querySelectorAll<HTMLElement>(TURN_SEL);
+    const byTurn = this.doc.querySelectorAll<HTMLElement>(TURN_SEL);
     if (byTurn.length > 0) return Array.from(byTurn);
-    return Array.from(document.querySelectorAll<HTMLElement>(TURN_FALLBACK_SEL));
+    return Array.from(this.doc.querySelectorAll<HTMLElement>(TURN_FALLBACK_SEL));
   }
 
   private lastLegacyTurn(role: Role): HTMLElement | null {
@@ -168,18 +194,25 @@ export class ChatGptAdapter implements SiteAdapter {
       if (attr === null && t.querySelector(`[data-message-author-role="${role}"]`)) return t;
     }
     const sel = role === 'assistant' ? ASSISTANT_SEL : USER_SEL;
-    const nodes = document.querySelectorAll<HTMLElement>(sel);
+    const nodes = this.doc.querySelectorAll<HTMLElement>(sel);
     return nodes.length > 0 ? nodes[nodes.length - 1] : null;
   }
 
   private legacyTurnId(turn: HTMLElement, message: HTMLElement): string {
+    const stable = this.legacyStableId(turn, message);
+    if (stable) return stable;
+    const pathname = this.doc.location?.pathname ?? '';
+    const testid = turn.getAttribute('data-testid');
+    if (testid) return `${pathname}:${testid}`;
+    return `${pathname}:idx-${this.legacyTurns().indexOf(turn)}`;
+  }
+
+  private legacyStableId(turn: HTMLElement, message: HTMLElement): string | null {
     const turnId = turn.getAttribute('data-turn-id');
     if (turnId) return `turn:${turnId}`;
     const msgId = message.getAttribute('data-message-id');
     if (msgId) return `msg:${msgId}`;
-    const testid = turn.getAttribute('data-testid');
-    if (testid) return `${location.pathname}:${testid}`;
-    return `${location.pathname}:idx-${this.legacyTurns().indexOf(turn)}`;
+    return null;
   }
 
   /** 本文（markdown レンダリング結果）のルート。無ければ要素自身。 */
@@ -197,18 +230,18 @@ export class ChatGptAdapter implements SiteAdapter {
    * observer 側の「本文が増え続けているか」判定と併用する前提。
    */
   isGenerating(): boolean {
-    if (document.querySelector('[data-testid="stop-button"]')) return true;
-    if (document.querySelector('button[aria-label*="Stop"], button[aria-label*="停止"]')) return true;
-    if (document.querySelector('[class*="result-streaming"]')) return true;
+    if (this.doc.querySelector('[data-testid="stop-button"]')) return true;
+    if (this.doc.querySelector('button[aria-label*="Stop"], button[aria-label*="停止"]')) return true;
+    if (this.doc.querySelector('[class*="result-streaming"]')) return true;
     return false;
   }
 
   getComposer(): HTMLElement | null {
     return (
-      document.querySelector<HTMLElement>('[data-composer-body] [contenteditable="true"]') ??
-      document.querySelector<HTMLElement>('#prompt-textarea') ??
-      document.querySelector<HTMLElement>('form [contenteditable="true"]') ??
-      document.querySelector<HTMLElement>('form textarea')
+      this.doc.querySelector<HTMLElement>('[data-composer-body] [contenteditable="true"]') ??
+      this.doc.querySelector<HTMLElement>('#prompt-textarea') ??
+      this.doc.querySelector<HTMLElement>('form [contenteditable="true"]') ??
+      this.doc.querySelector<HTMLElement>('form textarea')
     );
   }
 
@@ -219,14 +252,15 @@ export class ChatGptAdapter implements SiteAdapter {
    * 日本語入力の変換確定の Enter（isComposing）は送信ではないので除外する。
    */
   onSubmit(cb: () => void): void {
+    const ElementType = this.doc.defaultView?.Element ?? Element;
     const inComposer = (t: EventTarget | null): boolean => {
-      if (!(t instanceof Element)) return false;
+      if (!(t instanceof ElementType)) return false;
       const composer = this.getComposer();
       return composer !== null && (composer === t || composer.contains(t));
     };
     const hasText = (): boolean => (this.getComposer()?.textContent ?? '').trim().length > 0;
 
-    document.addEventListener(
+    this.doc.addEventListener(
       'keydown',
       (e) => {
         if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -235,11 +269,11 @@ export class ChatGptAdapter implements SiteAdapter {
       },
       true,
     );
-    document.addEventListener(
+    this.doc.addEventListener(
       'click',
       (e) => {
         const t = e.target;
-        if (!(t instanceof Element)) return;
+        if (!(t instanceof ElementType)) return;
         if (t.closest('[data-testid="send-button"], button[aria-label*="送信"], button[aria-label*="Send"]')) {
           cb();
         }
@@ -249,7 +283,7 @@ export class ChatGptAdapter implements SiteAdapter {
   }
 
   probe(): { ok: boolean; detail: string } {
-    const turns = document.querySelectorAll(UNIT_SEL).length + this.legacyTurns().length;
+    const turns = this.doc.querySelectorAll(UNIT_SEL).length + this.legacyTurns().length;
     const composer = this.getComposer() !== null;
     const ok = composer || turns > 0;
     const detail = `turns=${turns} composer=${composer}`;

@@ -39,6 +39,13 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
 #messages > li:first-child { border-top: 0; padding-top: 0; }
 .message-label { font-size: .8rem; font-weight: 650; }
 .message-text { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.message-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.message-action { min-height: 30px; padding: 3px 10px; font-size: .82rem; }
+#messages > li.question .message-text { color: var(--muted); }
+#messages > li.speaking { border-left: 4px solid var(--accent); padding-left: 12px; }
+#messages > li.speaking .message-label::after { content: ' · 読み上げ中'; color: var(--accent); }
+#older { width: 100%; margin-top: 18px; }
 
 @media (max-width: 660px) {
   main { padding: 30px 16px; }

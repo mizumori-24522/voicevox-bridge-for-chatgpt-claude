@@ -11,7 +11,7 @@
     <main>
       <header>
         <h1>Codex → VOICEVOX</h1>
-        <p>Codex デスクトップで新しく動いた会話を自動で追い、進捗と最終回答をメッセージごとに読み上げます。</p>
+        <p>Codex デスクトップで新しく動いた会話を自動で追い、進捗と最終回答をメッセージごとに読み上げます。過去のメッセージは「▶ 読む」で聞き直せます。</p>
       </header>
       <div class="layout">
         <section class="conversation" aria-label="Codex の会話">
@@ -24,9 +24,10 @@
           <button id="enable-audio" class="primary" type="button" hidden>音声を有効にする</button>
           <button id="take-over" class="primary" type="button" hidden>このタブで読む</button>
           <section class="activity" aria-labelledby="activity-heading">
-            <h2 id="activity-heading">新しいメッセージ</h2>
-            <p id="empty">会話を選ぶと、ここに新しい進捗や回答が表示されます。</p>
+            <h2 id="activity-heading">メッセージ（新しい順）</h2>
+            <p id="empty">会話を選ぶと、ここにメッセージが表示されます。</p>
             <ol id="messages"></ol>
+            <button id="older" type="button" hidden>さらに前のメッセージを見る</button>
           </section>
         </section>
         <aside id="audio-panel" aria-label="VOICEVOX の再生設定"></aside>

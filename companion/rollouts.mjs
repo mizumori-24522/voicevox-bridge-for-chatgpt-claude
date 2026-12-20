@@ -7,6 +7,8 @@ const SESSION_ID = new RegExp(`^${UUID}$`, 'i');
 const ROLLOUT_NAME = new RegExp(`^rollout-.*-(${UUID})\\.jsonl$`, 'i');
 const MAX_READ_BYTES = 1024 * 1024;
 const MAX_SESSIONS = 40;
+/** 過去のメッセージを一度に取り出す件数 */
+const HISTORY_LIMIT = 20;
 const CATALOG_CACHE_MS = 2_000;
 
 const catalogs = new Map();
@@ -195,10 +197,27 @@ export async function followStartCursor(sessionsDir, id, followingSince) {
   });
 }
 
-function speechEvent(record) {
+const REQUEST_HEADING = '## My request for Codex:';
+
+/** 質問の本文。Codex が自動で付ける環境情報などは空にする */
+function questionText(content) {
+  if (!Array.isArray(content)) return '';
+  const text = content
+    .filter((part) => part?.type === 'input_text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n')
+    .trim();
+  const request = text.lastIndexOf(REQUEST_HEADING);
+  if (request !== -1) return text.slice(request + REQUEST_HEADING.length).trim();
+  return /^(<[a-z_]+|# AGENTS\.md)/i.test(text) ? '' : text;
+}
+
+/** offset はこの記録が始まる位置。会話の中での並び順と、重複の見分けに使う */
+function speechEvent(record, offset) {
   const message = record?.payload;
   if (record?.type !== 'response_item' || message?.type !== 'message') return null;
-  if (message.role === 'user') return { type: 'question' };
+  const place = { offset, at: typeof record.timestamp === 'string' ? record.timestamp : null };
+  if (message.role === 'user') return { type: 'question', text: questionText(message.content), ...place };
   if (message.role !== 'assistant' || !Array.isArray(message.content)) return null;
   const { phase } = message;
   if (phase !== 'commentary' && phase !== 'final_answer') return null;
@@ -207,7 +226,57 @@ function speechEvent(record) {
     .filter((part) => part?.type === 'output_text' && typeof part.text === 'string')
     .map((part) => part.text)
     .join('\n');
-  return text.trim() ? { type: phase === 'commentary' ? 'progress' : 'answer', text } : null;
+  return text.trim() ? { type: phase === 'commentary' ? 'progress' : 'answer', text, ...place } : null;
+}
+
+/** ファイルの end より前にある行を、うしろから順に返す。改行で終わっていない書きかけの行は返さない */
+async function* linesBackward(file, end) {
+  let position = end;
+  let lineEnd = null;
+  let parts = [];
+  while (position > 0) {
+    const start = Math.max(position - MAX_READ_BYTES, 0);
+    const bytes = await readBytes(file, start, position - start);
+    let tail = bytes.length;
+    for (let newline = bytes.lastIndexOf(0x0a); newline !== -1;
+      newline = newline > 0 ? bytes.lastIndexOf(0x0a, newline - 1) : -1) {
+      if (lineEnd !== null) {
+        parts.unshift(bytes.subarray(newline + 1, tail));
+        yield { offset: start + newline + 1, end: lineEnd, bytes: Buffer.concat(parts) };
+      }
+      parts = [];
+      lineEnd = start + newline + 1;
+      tail = newline;
+    }
+    if (lineEnd !== null) parts.unshift(bytes.subarray(0, tail));
+    position = start;
+  }
+  if (lineEnd !== null) yield { offset: 0, end: lineEnd, bytes: Buffer.concat(parts) };
+}
+
+/**
+ * 過去のメッセージを、before（省略時は最新）から古いほうへ limit 件だけ取り出す。
+ * events は古い順。before はさらに前を読むときの位置で、もう無ければ null。
+ * cursor は読み終えた末尾で、ここから readSession を続けると抜けも重なりも出ない。
+ */
+export async function readHistory(sessionsDir, id, { before, limit = HISTORY_LIMIT } = {}) {
+  const path = await findSession(sessionsDir, id);
+  return openRollout(path, async (file, info) => {
+    const events = [];
+    let cursor = null;
+    let more = false;
+    for await (const line of linesBackward(file, Math.min(before ?? info.size, info.size))) {
+      cursor ??= line.end;
+      const event = speechEvent(parseJson(line.bytes.toString('utf8')), line.offset);
+      if (!event?.text) continue;
+      if (events.length === limit) {
+        more = true;
+        break;
+      }
+      events.unshift(event);
+    }
+    return { cursor: cursor ?? 0, events, before: more ? events[0].offset : null };
+  });
 }
 
 export async function readSession(sessionsDir, id, cursor) {
@@ -232,7 +301,7 @@ export async function readSession(sessionsDir, id, cursor) {
     for (let lineEnd = window.indexOf(0x0a, lineStart); lineEnd !== -1;
       lineEnd = window.indexOf(0x0a, lineStart)) {
       // Decode complete records only. A read may split a UTF-8 character or JSON record.
-      const event = speechEvent(parseJson(window.toString('utf8', lineStart, lineEnd)));
+      const event = speechEvent(parseJson(window.toString('utf8', lineStart, lineEnd)), cursor + lineStart);
       if (event) events.push(event);
       lineStart = lineEnd + 1;
     }

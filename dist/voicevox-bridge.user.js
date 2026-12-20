@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.2.1
+// @version      1.2.2
 // @author       mizumori-24522
 // @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
@@ -542,6 +542,8 @@
     }
   }
   const UNIT_SEL = "[data-content-search-unit-key]";
+  const TURN_KEY_SEL = "[data-content-search-turn-key]";
+  const TURN_KEY_UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
   const TURN_SEL = "[data-turn]";
   const TURN_FALLBACK_SEL = '[data-testid^="conversation-turn-"]';
   const ASSISTANT_SEL$2 = '[data-message-author-role="assistant"]';
@@ -564,18 +566,20 @@
     return (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
   }
   class ChatGptAdapter {
+    constructor(doc = document) {
+      this.doc = doc;
+    }
     /** 会話の URL は /c/<id>。新規チャット（/）は会話未確定なので null */
     conversationKey(pathname) {
       const m = pathname.match(/\/c\/([^/]+)/);
       return m ? m[1] : null;
     }
     getObserverRoot() {
-      const main2 = document.querySelector("main");
-      return main2 ?? document.body;
+      return this.doc.querySelector("main") ?? this.doc.body;
     }
     /** 新構造の発言単位。無ければ空配列 */
     units(role) {
-      return Array.from(document.querySelectorAll(UNIT_SEL)).filter(
+      return Array.from(this.doc.querySelectorAll(UNIT_SEL)).filter(
         (u) => unitRole(u) === role
       );
     }
@@ -595,7 +599,7 @@
     userTurns() {
       const units = this.units("user");
       if (units.length > 0) return units;
-      return Array.from(document.querySelectorAll(USER_SEL$2));
+      return Array.from(this.doc.querySelectorAll(USER_SEL$2));
     }
     /** 質問の発言から本文要素を取り出す（添付やボタン列、吹き出しに足された時刻などは含めない） */
     contentOfUserTurn(turn) {
@@ -603,11 +607,12 @@
       return (bubble == null ? void 0 : bubble.querySelector(".whitespace-pre-wrap")) ?? bubble ?? turn;
     }
     getLatestAssistantMessage() {
+      var _a;
       const units = this.units("assistant");
       if (units.length > 0) {
         const unit = units[units.length - 1];
         return {
-          id: this.unitMessageId(unit, units.length - 1),
+          id: this.unitMessageId(unit) ?? `${((_a = this.doc.location) == null ? void 0 : _a.pathname) ?? ""}:assistant-${units.length - 1}`,
           element: unit,
           content: this.findContentRoot(unit)
         };
@@ -616,6 +621,21 @@
       if (!turn) return null;
       const message = this.messageOf(turn, "assistant");
       return { id: this.legacyTurnId(turn, message), element: message, content: this.findContentRoot(message) };
+    }
+    /** 描画済みの回答を出現順に返す。再読み込みで変わりうる仮の ID は使わない。 */
+    getVisibleAssistantMessages() {
+      var _a;
+      const turns = this.assistantTurns();
+      const elements = turns.length > 0 ? turns : this.doc.querySelectorAll(ASSISTANT_SEL$2);
+      const messages = [];
+      for (const turn of elements) {
+        const element = this.messageOf(turn, "assistant");
+        const content = this.findContentRoot(element);
+        if (!((_a = content.textContent) == null ? void 0 : _a.trim())) continue;
+        const id = turn.matches(UNIT_SEL) ? this.unitMessageId(turn) ?? this.stableUnitTurnId(turn) : this.legacyStableId(turn, element);
+        if (id) messages.push({ id, element, content });
+      }
+      return messages;
     }
     getLatestUserMessageId() {
       const units = this.units("user");
@@ -631,14 +651,19 @@
      * 新構造の回答 ID。メッセージ ID を最優先する。
      * ターンの鍵（unit-key）は fallback-turn-N → UUID と途中で変わるので使わない。
      */
-    unitMessageId(unit, index) {
-      var _a;
+    unitMessageId(unit) {
+      var _a, _b;
       const ids = (_a = unit.getAttribute("data-chatgpt-search-message-ids")) == null ? void 0 : _a.trim();
       if (ids) return `msg:${ids.split(/\s+/)[0]}`;
       const sel = unit.querySelector("[data-chatgpt-selection-message-id]");
-      const selId = sel == null ? void 0 : sel.getAttribute("data-chatgpt-selection-message-id");
+      const selId = (_b = sel == null ? void 0 : sel.getAttribute("data-chatgpt-selection-message-id")) == null ? void 0 : _b.trim();
       if (selId) return `msg:${selId}`;
-      return `${location.pathname}:assistant-${index}`;
+      return null;
+    }
+    stableUnitTurnId(unit) {
+      var _a;
+      const key = ((_a = unit.closest(TURN_KEY_SEL)) == null ? void 0 : _a.getAttribute("data-content-search-turn-key")) ?? "";
+      return TURN_KEY_UUID.test(key) ? `turn:${key}` : null;
     }
     messageOf(turn, role) {
       const sel = role === "assistant" ? ASSISTANT_SEL$2 : USER_SEL$2;
@@ -646,9 +671,9 @@
     }
     // ---- 旧構造 ----
     legacyTurns() {
-      const byTurn = document.querySelectorAll(TURN_SEL);
+      const byTurn = this.doc.querySelectorAll(TURN_SEL);
       if (byTurn.length > 0) return Array.from(byTurn);
-      return Array.from(document.querySelectorAll(TURN_FALLBACK_SEL));
+      return Array.from(this.doc.querySelectorAll(TURN_FALLBACK_SEL));
     }
     lastLegacyTurn(role) {
       const turns = this.legacyTurns();
@@ -659,17 +684,24 @@
         if (attr === null && t.querySelector(`[data-message-author-role="${role}"]`)) return t;
       }
       const sel = role === "assistant" ? ASSISTANT_SEL$2 : USER_SEL$2;
-      const nodes = document.querySelectorAll(sel);
+      const nodes = this.doc.querySelectorAll(sel);
       return nodes.length > 0 ? nodes[nodes.length - 1] : null;
     }
     legacyTurnId(turn, message) {
+      var _a;
+      const stable = this.legacyStableId(turn, message);
+      if (stable) return stable;
+      const pathname = ((_a = this.doc.location) == null ? void 0 : _a.pathname) ?? "";
+      const testid = turn.getAttribute("data-testid");
+      if (testid) return `${pathname}:${testid}`;
+      return `${pathname}:idx-${this.legacyTurns().indexOf(turn)}`;
+    }
+    legacyStableId(turn, message) {
       const turnId = turn.getAttribute("data-turn-id");
       if (turnId) return `turn:${turnId}`;
       const msgId = message.getAttribute("data-message-id");
       if (msgId) return `msg:${msgId}`;
-      const testid = turn.getAttribute("data-testid");
-      if (testid) return `${location.pathname}:${testid}`;
-      return `${location.pathname}:idx-${this.legacyTurns().indexOf(turn)}`;
+      return null;
     }
     /** 本文（markdown レンダリング結果）のルート。無ければ要素自身。 */
     findContentRoot(el) {
@@ -685,13 +717,13 @@
      * observer 側の「本文が増え続けているか」判定と併用する前提。
      */
     isGenerating() {
-      if (document.querySelector('[data-testid="stop-button"]')) return true;
-      if (document.querySelector('button[aria-label*="Stop"], button[aria-label*="停止"]')) return true;
-      if (document.querySelector('[class*="result-streaming"]')) return true;
+      if (this.doc.querySelector('[data-testid="stop-button"]')) return true;
+      if (this.doc.querySelector('button[aria-label*="Stop"], button[aria-label*="停止"]')) return true;
+      if (this.doc.querySelector('[class*="result-streaming"]')) return true;
       return false;
     }
     getComposer() {
-      return document.querySelector('[data-composer-body] [contenteditable="true"]') ?? document.querySelector("#prompt-textarea") ?? document.querySelector('form [contenteditable="true"]') ?? document.querySelector("form textarea");
+      return this.doc.querySelector('[data-composer-body] [contenteditable="true"]') ?? this.doc.querySelector("#prompt-textarea") ?? this.doc.querySelector('form [contenteditable="true"]') ?? this.doc.querySelector("form textarea");
     }
     /**
      * 質問の送信操作を検出する。「読み上げを解禁してよい」の一番確かな根拠。
@@ -700,16 +732,18 @@
      * 日本語入力の変換確定の Enter（isComposing）は送信ではないので除外する。
      */
     onSubmit(cb) {
+      var _a;
+      const ElementType = ((_a = this.doc.defaultView) == null ? void 0 : _a.Element) ?? Element;
       const inComposer = (t) => {
-        if (!(t instanceof Element)) return false;
+        if (!(t instanceof ElementType)) return false;
         const composer = this.getComposer();
         return composer !== null && (composer === t || composer.contains(t));
       };
       const hasText = () => {
-        var _a;
-        return (((_a = this.getComposer()) == null ? void 0 : _a.textContent) ?? "").trim().length > 0;
+        var _a2;
+        return (((_a2 = this.getComposer()) == null ? void 0 : _a2.textContent) ?? "").trim().length > 0;
       };
-      document.addEventListener(
+      this.doc.addEventListener(
         "keydown",
         (e) => {
           if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
@@ -718,11 +752,11 @@
         },
         true
       );
-      document.addEventListener(
+      this.doc.addEventListener(
         "click",
         (e) => {
           const t = e.target;
-          if (!(t instanceof Element)) return;
+          if (!(t instanceof ElementType)) return;
           if (t.closest('[data-testid="send-button"], button[aria-label*="送信"], button[aria-label*="Send"]')) {
             cb();
           }
@@ -731,7 +765,7 @@
       );
     }
     probe() {
-      const turns = document.querySelectorAll(UNIT_SEL).length + this.legacyTurns().length;
+      const turns = this.doc.querySelectorAll(UNIT_SEL).length + this.legacyTurns().length;
       const composer = this.getComposer() !== null;
       const ok = composer || turns > 0;
       const detail = `turns=${turns} composer=${composer}`;
@@ -2166,6 +2200,10 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
           </button>
         </div>
         <div class="status" id="status"></div>
+        <div id="desktopFollow" hidden>
+          <button class="btn" id="desktopFollowToggle" aria-pressed="false">このチャットのデスクトップ返信も読む</button>
+          <div class="status" id="desktopFollowStatus" hidden></div>
+        </div>
         <details>
           <summary>詳細設定</summary>
           <div class="body" style="padding:6px 0 0">
@@ -2227,6 +2265,9 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
         status: q("status"),
         codeMode: q("codeMode"),
         urlMode: q("urlMode"),
+        desktopFollow: q("desktopFollow"),
+        desktopFollowToggle: q("desktopFollowToggle"),
+        desktopFollowStatus: q("desktopFollowStatus"),
         tableMode: q("tableMode"),
         stopOnNew: q("stopOnNew"),
         debug: q("debug"),
@@ -2253,6 +2294,10 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       this.el.speakSel.addEventListener("mousedown", (e) => e.preventDefault());
       this.el.speakSel.addEventListener("click", () => this.cb.onSpeakSelection());
       this.el.reconnect.addEventListener("click", () => this.cb.onReconnect());
+      this.el.desktopFollowToggle.addEventListener("click", () => {
+        var _a, _b;
+        return (_b = (_a = this.cb).onToggleDesktopFollow) == null ? void 0 : _b.call(_a);
+      });
       this.picker = new VoicePicker({
         root: this.root,
         host: this.host,
@@ -2354,6 +2399,13 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
     setSpeakers(options, selectedId) {
       this.picker.setOptions(options, selectedId);
       this.questionPicker.setOptions(options, this.settings.questionStyleId);
+    }
+    setDesktopFollow(available, active, status) {
+      this.el.desktopFollow.hidden = !available;
+      this.el.desktopFollowToggle.setAttribute("aria-pressed", String(active));
+      this.el.desktopFollowToggle.classList.toggle("on", active);
+      this.el.desktopFollowStatus.hidden = !active;
+      if (this.el.desktopFollowStatus.textContent !== status) this.el.desktopFollowStatus.textContent = status;
     }
     /** 再生の状態に合わせて一時停止ボタンを切り替える。読むものが無いときは押せない */
     setPlayback(s) {
@@ -2600,11 +2652,123 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       return job;
     }
   }
+  const STORAGE_KEY = "cvb.chatgpt.desktop-follow";
+  const CHECK_MS = 3e4;
+  const FRAME_TIMEOUT_MS = 6e4;
+  class DesktopChatFollow {
+    constructor(adapter, enqueue) {
+      this.adapter = adapter;
+      this.enqueue = enqueue;
+      this.position = null;
+      this.frame = null;
+      this.lastCheck = 0;
+      this.candidate = "";
+      this.report = "";
+      try {
+        const stored = sessionStorage.getItem(STORAGE_KEY);
+        if (stored) this.position = JSON.parse(stored);
+      } catch {
+      }
+    }
+    get available() {
+      return this.adapter.conversationKey(location.pathname) !== null;
+    }
+    get active() {
+      var _a;
+      return this.available && ((_a = this.position) == null ? void 0 : _a.chat) === this.adapter.conversationKey(location.pathname);
+    }
+    get status() {
+      return this.active ? this.report || "新しい返信を待っています" : "";
+    }
+    toggle() {
+      this.clearFrame();
+      this.report = "";
+      this.lastCheck = 0;
+      if (this.active) {
+        this.save(null);
+        return;
+      }
+      const chat = this.adapter.conversationKey(location.pathname);
+      if (!chat) return;
+      const messages = this.adapter.getVisibleAssistantMessages();
+      const latest = messages[messages.length - (this.adapter.isGenerating() ? 2 : 1)];
+      this.save({ chat, message: (latest == null ? void 0 : latest.id) ?? null });
+    }
+    tick(ready) {
+      var _a;
+      const position = this.position;
+      if (!position || !this.active || !ready) {
+        this.clearFrame();
+        return;
+      }
+      const now = Date.now();
+      if (!this.frame) {
+        if (now - this.lastCheck >= CHECK_MS) this.openFrame(now);
+        return;
+      }
+      const doc = this.frame.contentDocument;
+      const framePath = (_a = doc == null ? void 0 : doc.location) == null ? void 0 : _a.pathname;
+      if (doc && framePath && this.adapter.conversationKey(framePath) === position.chat) {
+        const reader = new ChatGptAdapter(doc);
+        const messages = reader.getVisibleAssistantMessages();
+        const latest = messages[messages.length - 1];
+        if (latest && reader.getComposer() && !reader.isGenerating()) {
+          const candidate = `${latest.id}
+${latest.content.textContent}`;
+          if (candidate !== this.candidate) {
+            this.candidate = candidate;
+            return;
+          }
+          const anchor = messages.findIndex((message) => message.id === position.message);
+          if (anchor >= 0) {
+            for (const message of messages.slice(anchor + 1)) this.enqueue(message.content);
+          }
+          if (!position.message || anchor >= 0) this.save({ chat: position.chat, message: latest.id });
+          this.report = position.message && anchor < 0 ? "前回の返信を見つけられませんでした。オフにして入れ直すと現在の返信から追います" : `返信を確認しました（${new Date(now).toLocaleTimeString("ja-JP")}）`;
+          this.clearFrame();
+          return;
+        }
+      }
+      this.candidate = "";
+      if (now - this.lastCheck >= FRAME_TIMEOUT_MS) {
+        this.report = "返信の取得を待っています。次の確認で再試行します";
+        this.clearFrame();
+        this.lastCheck = now;
+      }
+    }
+    openFrame(now) {
+      const frame = document.createElement("iframe");
+      frame.title = "ChatGPTの新着返信を確認";
+      frame.setAttribute("aria-hidden", "true");
+      frame.inert = true;
+      frame.tabIndex = -1;
+      frame.style.cssText = "position:fixed;inset:0;width:100%;height:100%;opacity:0;z-index:-1;pointer-events:none;border:0";
+      frame.src = `${location.origin}${location.pathname}`;
+      this.frame = frame;
+      this.lastCheck = now;
+      document.body.append(frame);
+    }
+    clearFrame() {
+      var _a;
+      (_a = this.frame) == null ? void 0 : _a.remove();
+      this.frame = null;
+      this.candidate = "";
+    }
+    save(position) {
+      this.position = position;
+      try {
+        if (position) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(position));
+        else sessionStorage.removeItem(STORAGE_KEY);
+      } catch {
+      }
+    }
+  }
   function main(site) {
     let settings = loadSettings();
     setDebug(settings.debug);
     const client = new VoicevoxClient(settings.engineOrigin);
     const adapter = site.createAdapter();
+    const follow = adapter instanceof ChatGptAdapter ? new DesktopChatFollow(adapter, enqueueElement) : null;
     const icons = new IconCache(client);
     let styleOptions = [];
     const queue = new PlaybackQueue({
@@ -2645,6 +2809,11 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       onReconnect: () => void connect(),
       onTestSpeak: () => queue.enqueue("ボイスボックス接続テストです。"),
       onSpeakSelection: () => speakSelection(),
+      onToggleDesktopFollow: follow ? () => {
+        stopSpeaking();
+        follow.toggle();
+        ui.setDesktopFollow(follow.available, follow.active, follow.status);
+      } : void 0,
       loadIcon: (styleId) => icons.icon(styleId),
       onChange: (patch) => update(patch)
     });
@@ -2712,20 +2881,20 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
     }
     const observer = new ChatObserver({
       adapter,
-      getEnabled: () => settings.enabled,
+      getEnabled: () => settings.enabled && !(follow == null ? void 0 : follow.active),
       getSanitizeOptions: sanitizeOptions,
       getChunkerOptions: chunkerOptions,
       onChunk: (text) => {
-        if (!settings.enabled) return;
+        if (!settings.enabled || (follow == null ? void 0 : follow.active)) return;
         queue.enqueue(text);
       },
-      getReadOnOpen: () => settings.readOnOpen,
+      getReadOnOpen: () => settings.readOnOpen && !(follow == null ? void 0 : follow.active),
       onOpenChat: (content) => speakElement(content),
       onNewUserMessage: () => {
         if (settings.stopOnNewQuestion) stopSpeaking();
       },
       thinking: {
-        getWaitSeconds: () => settings.thinkingNotice ? settings.thinkingNoticeSeconds : null,
+        getWaitSeconds: () => settings.thinkingNotice && !(follow == null ? void 0 : follow.active) ? settings.thinkingNoticeSeconds : null,
         // 続けて読んでいる最中は、発言と発言の間の一瞬の空きに割り込まない
         isSpeechIdle: () => queue.snapshot.idle && !continuous.active,
         onNotice: (count) => queue.enqueue(count === 1 ? "考え中です。" : "まだ考えています。")
@@ -2781,6 +2950,10 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       } catch (e) {
         warn("UI", "パネルの再設置に失敗", e);
       }
+      if (follow) {
+        follow.tick(settings.enabled && styleOptions.length > 0 && queue.snapshot.idle && !continuous.active);
+        ui.setDesktopFollow(follow.available, follow.active, follow.status);
+      }
       if (!settings.enabled) return;
       try {
         syncReadButtons(
@@ -2811,6 +2984,7 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
     log("Main", `VOICEVOX Bridge started on ${site.label}`);
   }
   function boot() {
+    if (window.top !== window.self) return;
     const site = detectSite(location.hostname);
     if (!site) {
       warn("Main", "対象外のサイトです", location.hostname);
