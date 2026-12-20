@@ -10,6 +10,7 @@ export type UiCallbacks = {
   onReconnect: () => void;
   onTestSpeak: () => void;
   onSpeakSelection: () => void;
+  onToggleDesktopFollow?: () => void;
   onChange: (patch: Partial<Settings>) => void;
   loadIcon: (styleId: number) => Promise<string | null>;
 };
@@ -138,6 +139,10 @@ export class UiPanel {
           </button>
         </div>
         <div class="status" id="status"></div>
+        <div id="desktopFollow" hidden>
+          <button class="btn" id="desktopFollowToggle" aria-pressed="false">このチャットのデスクトップ返信も読む</button>
+          <div class="status" id="desktopFollowStatus" hidden></div>
+        </div>
         <details>
           <summary>詳細設定</summary>
           <div class="body" style="padding:6px 0 0">
@@ -190,6 +195,8 @@ export class UiPanel {
       volumeVal: q('volumeVal'), gap: q('gap'), gapVal: q('gapVal'),
       toggle: q('toggle'), pause: q('pause'), stop: q('stop'),
       status: q('status'), codeMode: q('codeMode'), urlMode: q('urlMode'),
+      desktopFollow: q('desktopFollow'), desktopFollowToggle: q('desktopFollowToggle'),
+      desktopFollowStatus: q('desktopFollowStatus'),
       tableMode: q('tableMode'), stopOnNew: q('stopOnNew'), debug: q('debug'),
       readSymbols: q('readSymbols'), readOnOpen: q('readOnOpen'),
       contQuestions: q('contQuestions'), thinking: q('thinking'), thinkingSec: q('thinkingSec'),
@@ -212,6 +219,7 @@ export class UiPanel {
     this.el.speakSel.addEventListener('mousedown', (e) => e.preventDefault());
     this.el.speakSel.addEventListener('click', () => this.cb.onSpeakSelection());
     this.el.reconnect.addEventListener('click', () => this.cb.onReconnect());
+    this.el.desktopFollowToggle.addEventListener('click', () => this.cb.onToggleDesktopFollow?.());
 
     this.picker = new VoicePicker({
       root: this.root,
@@ -324,6 +332,14 @@ export class UiPanel {
   setSpeakers(options: StyleOption[], selectedId: number | null): void {
     this.picker.setOptions(options, selectedId);
     this.questionPicker.setOptions(options, this.settings.questionStyleId);
+  }
+
+  setDesktopFollow(available: boolean, active: boolean, status: string): void {
+    this.el.desktopFollow.hidden = !available;
+    this.el.desktopFollowToggle.setAttribute('aria-pressed', String(active));
+    this.el.desktopFollowToggle.classList.toggle('on', active);
+    this.el.desktopFollowStatus.hidden = !active;
+    if (this.el.desktopFollowStatus.textContent !== status) this.el.desktopFollowStatus.textContent = status;
   }
 
   /** 再生の状態に合わせて一時停止ボタンを切り替える。読むものが無いときは押せない */

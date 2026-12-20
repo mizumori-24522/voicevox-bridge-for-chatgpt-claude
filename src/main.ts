@@ -12,6 +12,8 @@ import { syncReadButtons, removeReadButtons, getSelectionFragment } from './mess
 import { ContinuousReader, mergeTurns, type ContinuousTurn } from './continuous-reader';
 import { gmAvailable } from './http';
 import { IconCache } from './icon-cache';
+import { ChatGptAdapter } from './sites/chatgpt';
+import { DesktopChatFollow } from './desktop-chat-follow';
 
 function main(site: Site): void {
   let settings: Settings = loadSettings();
@@ -19,6 +21,7 @@ function main(site: Site): void {
 
   const client = new VoicevoxClient(settings.engineOrigin);
   const adapter = site.createAdapter();
+  const follow = adapter instanceof ChatGptAdapter ? new DesktopChatFollow(adapter, enqueueElement) : null;
   const icons = new IconCache(client);
   let styleOptions: StyleOption[] = [];
 
@@ -62,6 +65,11 @@ function main(site: Site): void {
     onReconnect: () => void connect(),
     onTestSpeak: () => queue.enqueue('ボイスボックス接続テストです。'),
     onSpeakSelection: () => speakSelection(),
+    onToggleDesktopFollow: follow ? () => {
+      stopSpeaking();
+      follow.toggle();
+      ui.setDesktopFollow(follow.available, follow.active, follow.status);
+    } : undefined,
     loadIcon: (styleId) => icons.icon(styleId),
     onChange: (patch) => update(patch),
   });
@@ -144,20 +152,20 @@ function main(site: Site): void {
 
   const observer = new ChatObserver({
     adapter,
-    getEnabled: () => settings.enabled,
+    getEnabled: () => settings.enabled && !follow?.active,
     getSanitizeOptions: sanitizeOptions,
     getChunkerOptions: chunkerOptions,
     onChunk: (text) => {
-      if (!settings.enabled) return;
+      if (!settings.enabled || follow?.active) return;
       queue.enqueue(text);
     },
-    getReadOnOpen: () => settings.readOnOpen,
+    getReadOnOpen: () => settings.readOnOpen && !follow?.active,
     onOpenChat: (content) => speakElement(content),
     onNewUserMessage: () => {
       if (settings.stopOnNewQuestion) stopSpeaking();
     },
     thinking: {
-      getWaitSeconds: () => (settings.thinkingNotice ? settings.thinkingNoticeSeconds : null),
+      getWaitSeconds: () => (settings.thinkingNotice && !follow?.active ? settings.thinkingNoticeSeconds : null),
       // 続けて読んでいる最中は、発言と発言の間の一瞬の空きに割り込まない
       isSpeechIdle: () => queue.snapshot.idle && !continuous.active,
       onNotice: (count) => queue.enqueue(count === 1 ? '考え中です。' : 'まだ考えています。'),
@@ -221,6 +229,10 @@ function main(site: Site): void {
     } catch (e) {
       warn('UI', 'パネルの再設置に失敗', e);
     }
+    if (follow) {
+      follow.tick(settings.enabled && styleOptions.length > 0 && queue.snapshot.idle && !continuous.active);
+      ui.setDesktopFollow(follow.available, follow.active, follow.status);
+    }
     if (!settings.enabled) return;
     try {
       syncReadButtons(
@@ -253,6 +265,7 @@ function main(site: Site): void {
 }
 
 function boot(): void {
+  if (window.top !== window.self) return;
   const site = detectSite(location.hostname);
   if (!site) {
     warn('Main', '対象外のサイトです', location.hostname);
