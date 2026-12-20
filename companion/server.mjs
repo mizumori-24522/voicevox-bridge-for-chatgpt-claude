@@ -6,7 +6,7 @@ import { extname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { followStartCursor, listSessions, readSession, sessionCursor } from './rollouts.mjs';
+import { followStartCursor, listSessions, readHistory, readSession, sessionCursor } from './rollouts.mjs';
 
 const HOST = '127.0.0.1';
 const VOICEVOX_ORIGIN = 'http://127.0.0.1:50021';
@@ -21,7 +21,7 @@ const NEW_SESSION_GRACE_MS = 10_000;
 const OPEN_BROWSER_DELAY_MS = 2_500;
 const FOLLOW_EVENT_ID = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}):(\d{1,16})$/i;
 const MAX_SYNTHESIS_BODY = 1024 * 1024;
-const SESSION_ROUTE = /^\/api\/sessions\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/(cursor|events)$/i;
+const SESSION_ROUTE = /^\/api\/sessions\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/(cursor|events|history)$/i;
 const ASSET_ROUTE = /^\/assets\/[a-z0-9._-]+\.(js|css|png|svg|woff2)$/i;
 const RESOURCE_ROUTE = /^\/_?resources\/[a-f0-9]{64}$/i;
 const VOICEVOX_ROUTES = new Map([
@@ -350,6 +350,12 @@ export function createCompanionServer({
         if (match) {
           const [, id, action] = match;
           if (action === 'cursor') return json(response, 200, { cursor: await sessionCursor(sessionsDir, id) });
+          if (action === 'history') {
+            const value = url.searchParams.get('before');
+            const before = value === null ? undefined : parseCursor(value);
+            if (before === null) return json(response, 400, { error: '読み上げ位置が無効です。' });
+            return json(response, 200, await readHistory(sessionsDir, id, { before }));
+          }
           const stream = request.headers.accept?.includes('text/event-stream');
           const cursor = parseCursor((stream ? request.headers['last-event-id'] : undefined) ?? url.searchParams.get('cursor'));
           if (cursor === null) return json(response, 400, { error: '読み上げ位置が無効です。' });

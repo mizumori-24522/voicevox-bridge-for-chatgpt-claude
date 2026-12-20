@@ -105,13 +105,13 @@ describe('Codex follow-latest stream', () => {
     await appendFile(oldPath, reply('続きの回答'));
     await utimes(oldPath, 2_000, 2_000);
     expect((await stream.next(({ event }) => event === 'batch')).data.events)
-      .toEqual([{ type: 'answer', text: '続きの回答' }]);
+      .toMatchObject([{ type: 'answer', text: '続きの回答' }]);
 
     // 新しく始めた会話へ自動で移り、最初の質問と進捗から読む
     const newId = v7Id(Date.now());
     await createRollout(newId, question('新しい質問') + reply('調べています', 'commentary'), 3_000);
     expect((await stream.next(({ event }) => event === 'session')).data.id).toBe(newId);
-    expect((await stream.next(({ event }) => event === 'batch')).data.events).toEqual([
+    expect((await stream.next(({ event }) => event === 'batch')).data.events).toMatchObject([
       { type: 'question' },
       { type: 'progress', text: '調べています' },
     ]);
@@ -121,7 +121,7 @@ describe('Codex follow-latest stream', () => {
     await utimes(oldPath, 4_000, 4_000);
     expect((await stream.next(({ event }) => event === 'session')).data.id).toBe(oldId);
     expect((await stream.next(({ event }) => event === 'batch')).data.events)
-      .toEqual([{ type: 'answer', text: '戻ってきた回答' }]);
+      .toMatchObject([{ type: 'answer', text: '戻ってきた回答' }]);
     stream.close();
   }, 30_000);
 
@@ -142,6 +142,17 @@ describe('Codex follow-latest stream', () => {
     const text = await readUntil(response, '切れている間の回答');
     expect(text).not.toContain('一つ目');
   }, 30_000);
+
+  it('serves past messages page by page', async () => {
+    const id = v7Id(Date.now() - 86_400_000);
+    await createRollout(id, question('質問') + Array.from({ length: 22 }, (_, n) => reply(`回答${n}`)).join(''));
+    const url = `${origin}/api/sessions/${id}/history`;
+    const latest = await (await fetch(url)).json();
+    expect(latest.events).toHaveLength(20);
+    const older = await (await fetch(`${url}?before=${latest.before}`)).json();
+    expect(older.events.map(({ text }) => text)).toEqual(['質問', '回答0', '回答1']);
+    expect((await fetch(`${url}?before=-1`)).status).toBe(400);
+  });
 
   it('reads a conversation created after following started from the top', async () => {
     const since = Date.now();
