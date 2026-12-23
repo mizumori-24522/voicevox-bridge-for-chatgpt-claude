@@ -35,6 +35,8 @@ export type Settings = {
   thinkingNotice: boolean;
   /** 「考え中です」を言い始めるまでの秒数 */
   thinkingNoticeSeconds: number;
+  /** 対談記事で、前書きと見出しも読む */
+  readNarration: boolean;
   engineOrigin: string;
   debug: boolean;
   minimumChunkLength: number;
@@ -66,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   continuousReadsQuestions: false,
   thinkingNotice: true,
   thinkingNoticeSeconds: 10,
+  readNarration: true,
   engineOrigin: 'http://127.0.0.1:50021',
   debug: false,
   minimumChunkLength: 35,

@@ -106,6 +106,20 @@ describe('PlaybackQueue', () => {
     expect(FakeAudio.maxConcurrent).toBe(1);
   });
 
+  it('文ごとの声・前の間・鳴り始めの合図を扱う', async () => {
+    const { queue, client } = setup();
+    let voice = 5;
+    const started: string[] = [];
+    queue.enqueue('いち。', () => voice, { onStart: () => started.push('いち') });
+    queue.enqueue('に。', () => undefined, { leadSilence: 0.4, onStart: () => started.push('に') });
+    voice = 6;
+    await tick(150);
+    const calls = vi.mocked(client.synthesize).mock.calls;
+    expect(calls.map(([text, style]) => [text, style])).toEqual([['いち。', expect.any(Number)], ['に。', 1]]);
+    expect(calls.map(([, , params]) => params.prePhonemeLength)).toEqual([0, 0.4]);
+    expect(started).toEqual(['いち', 'に']);
+  });
+
   it('ignores empty text', async () => {
     const { queue, spoken } = setup();
     queue.enqueue('   ');

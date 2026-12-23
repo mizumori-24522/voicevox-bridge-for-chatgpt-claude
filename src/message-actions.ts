@@ -14,8 +14,11 @@
 
 import type { ReadButtonLayout } from './sites/types';
 
-/** continue は「この回答から最後まで続けて読む」。回答のボタンのすぐ右に置く */
-export type ReadButtonKind = 'answer' | 'question' | 'continue';
+/**
+ * continue は「この回答から最後まで続けて読む」。回答のボタンのすぐ右に置く。
+ * here は対談記事の段落に付ける「ここから読む」
+ */
+export type ReadButtonKind = 'answer' | 'question' | 'continue' | 'here';
 
 const BTN_ATTR = 'data-cvb-read-btn';
 const MARK_ATTR = 'data-cvb-actions';
@@ -25,9 +28,11 @@ const LABELS: Record<ReadButtonKind, string> = {
   answer: '🔊 この回答を読む',
   question: '🔊 この質問を読む',
   continue: '▶ ここから続けて読む',
+  here: '▶ ここから読む',
 };
 const TITLES: Partial<Record<ReadButtonKind, string>> = {
   continue: 'この回答から会話の最後まで、順番に読み上げます',
+  here: 'この段落から記事の最後まで、順番に読み上げます',
 };
 /** 「続けて読む」ボタンと回答のボタンの間隔（px） */
 const CONTINUE_GAP = 6;

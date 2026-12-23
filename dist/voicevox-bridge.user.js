@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.2.2
+// @version      1.3.0
 // @author       mizumori-24522
-// @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする
+// @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする。対談記事は聞き手と話し手を別々の声で読む
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
 // @supportURL   https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude/issues
 // @downloadURL  https://raw.githubusercontent.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude/main/dist/voicevox-bridge.user.js
@@ -11,6 +11,7 @@
 // @match        https://claude.ai/*
 // @match        https://chatgpt.com/*
 // @match        https://chat.openai.com/*
+// @match        https://www.minnanokaigo.com/news/special/*
 // @connect      127.0.0.1
 // @connect      localhost
 // @grant        GM_xmlhttpRequest
@@ -44,6 +45,7 @@
     continuousReadsQuestions: false,
     thinkingNotice: true,
     thinkingNoticeSeconds: 10,
+    readNarration: true,
     engineOrigin: "http://127.0.0.1:50021",
     debug: false,
     minimumChunkLength: 35,
@@ -328,10 +330,10 @@
       this.generation = 0;
     }
     /** styleId を渡すと、そのチャンクだけ指定の話者で読む（省略時は今選んでいる話者） */
-    enqueue(text, styleId) {
+    enqueue(text, styleId, options = {}) {
       const t = text.trim();
       if (!t) return;
-      this.textQueue.push({ text: t, styleId });
+      this.textQueue.push({ ...options, text: t, styleId });
       log("Playback", "enqueue", t.slice(0, 40));
       this.notify();
       this.emit();
@@ -430,24 +432,26 @@
             await this.wait();
             continue;
           }
-          const styleId = this.textQueue[0].styleId ?? this.deps.getStyleId();
+          const choice = this.textQueue[0].styleId;
+          const styleId = (typeof choice === "function" ? choice() : choice) ?? this.deps.getStyleId();
           if (styleId === null) {
             this.textQueue = [];
             this.deps.onError("話者が選択されていません");
             break;
           }
-          const { text } = this.textQueue.shift();
+          const { text, leadSilence = 0, onStart } = this.textQueue.shift();
+          const params = this.deps.getParams();
           const controller = new AbortController();
           this.abortController = controller;
           try {
             const wav = await this.deps.client.synthesize(
               text,
               styleId,
-              this.deps.getParams(),
+              leadSilence > 0 ? { ...params, prePhonemeLength: params.prePhonemeLength + leadSilence } : params,
               controller.signal
             );
             if (gen !== this.generation) break;
-            this.audioQueue.push(wav);
+            this.audioQueue.push({ wav, onStart });
             this.notify();
             this.emit();
             void this.playLoop();
@@ -486,8 +490,9 @@
             await this.wait();
             continue;
           }
-          const wav = this.audioQueue.shift();
+          const { wav, onStart } = this.audioQueue.shift();
           this.notify();
+          onStart == null ? void 0 : onStart();
           this.emit();
           await this.play(wav, gen);
         }
@@ -2141,16 +2146,18 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
 }
 `;
   class UiPanel {
-    constructor(settings, cb, container) {
+    constructor(settings, cb, container, article) {
       this.settings = settings;
       this.cb = cb;
       this.container = container;
+      this.article = article;
       this.collapsed = false;
       this.host = document.createElement("div");
       this.host.id = "voicevox-bridge-root";
       this.root = this.host.attachShadow({ mode: "open" });
       this.render();
       if (container) this.host.classList.add("embedded");
+      if (article) this.host.classList.add("article");
       (container ?? document.body).appendChild(this.host);
     }
     render() {
@@ -2158,6 +2165,9 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       style.textContent = CSS + PICKER_CSS + `
       :host(.embedded) .panel { position: static; width: auto; box-shadow: none; }
       :host(.embedded) .chat-only { display: none; }
+      :host(.article) .chat-only:not(.voice-row), :host(.article) .not-article { display: none; }
+      .controls { display: grid; gap: 7px; }
+      .controls[hidden], .btn[hidden] { display: none; }
       :host(.embedded) .picker { right: 16px; width: min(460px, calc(100vw - 32px)); }
     `;
       const panel = document.createElement("div");
@@ -2169,9 +2179,9 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
         <span id="conn" style="font-size:11px;opacity:.75">未接続</span>
       </div>
       <div class="body" id="body">
-        <div class="row" id="voiceSlot"></div>
-        <div class="row chat-only" title="自分の質問を「🔊 この質問を読む」で読むときの声">
-          <label>質問</label>
+        <div class="row"><label id="voiceLabel" hidden></label><div class="slot" id="voiceSlot"></div></div>
+        <div class="row chat-only voice-row" id="questionRow" title="自分の質問を「🔊 この質問を読む」で読むときの声">
+          <label id="questionLabel">質問</label>
           <div class="slot" id="questionVoiceSlot"></div>
         </div>
         <div class="row">
@@ -2189,8 +2199,9 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
           <input type="range" id="gap" min="0" max="0.3" step="0.01">
           <span class="val" id="gapVal"></span>
         </div>
+        <div class="controls" id="articleControls" hidden></div>
         <div class="row">
-          <button class="btn fit" id="toggle">🔊 ON</button>
+          <button class="btn fit not-article" id="toggle">🔊 ON</button>
           <button class="btn" id="pause" disabled title="今の文で止め、続きは「再開」で読みます">⏸ 一時停止</button>
           <button class="btn stop" id="stop">■ STOP</button>
         </div>
@@ -2229,7 +2240,7 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
             <label class="chk" title="ファイル名やパスの中の _ - . / を読み上げます">
               <input type="checkbox" id="readSymbols">記号を読む（_ - . /）</label>
             <label class="chk chat-only"><input type="checkbox" id="readOnOpen">チャットを開いたら最新の回答を読む</label>
-            <label class="chk"><input type="checkbox" id="stopOnNew">新しい質問で読み上げ停止</label>
+            <label class="chk not-article"><input type="checkbox" id="stopOnNew">新しい質問で読み上げ停止</label>
             <label class="chk chat-only" title="「▶ ここから続けて読む」のとき、間の質問も質問用の声で読みます">
               <input type="checkbox" id="contQuestions">続けて読むとき、質問も読む</label>
             <label class="chk chat-only" title="返答中に文章がしばらく出てこないとき、声で知らせます">
@@ -2280,6 +2291,15 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
         reconnect: q("reconnect"),
         speakSel: q("speakSel")
       };
+      if (this.article) {
+        const { guestLabel, hostLabel, controls } = this.article;
+        q("voiceLabel").textContent = guestLabel;
+        q("voiceLabel").hidden = false;
+        q("questionLabel").textContent = hostLabel;
+        q("questionRow").title = `${hostLabel}の言葉を読む声`;
+        q("articleControls").hidden = false;
+        q("articleControls").append(...controls);
+      }
       this.root.querySelector(".head").addEventListener("click", () => {
         this.collapsed = !this.collapsed;
         this.el.body.classList.toggle("hidden", this.collapsed);
@@ -2317,7 +2337,7 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
         host: this.host,
         loadIcon: this.cb.loadIcon,
         compact: true,
-        emptyLabel: "回答と同じ声",
+        emptyLabel: this.article ? "話し手と同じ声" : "回答と同じ声",
         onSelect: (opt) => this.cb.onChange({
           questionStyleId: opt.styleId,
           recentStyleIds: pushRecent(this.settings.recentStyleIds, opt.styleId)
@@ -2442,10 +2462,12 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
   const LABELS = {
     answer: "🔊 この回答を読む",
     question: "🔊 この質問を読む",
-    continue: "▶ ここから続けて読む"
+    continue: "▶ ここから続けて読む",
+    here: "▶ ここから読む"
   };
   const TITLES = {
-    continue: "この回答から会話の最後まで、順番に読み上げます"
+    continue: "この回答から会話の最後まで、順番に読み上げます",
+    here: "この段落から記事の最後まで、順番に読み上げます"
   };
   const CONTINUE_GAP = 6;
   const BASE_CSS = `
@@ -2763,6 +2785,361 @@ ${latest.content.textContent}`;
       }
     }
   }
+  const minnanokaigo = {
+    label: "みんなの介護 賢人論。",
+    matches: ({ hostname, pathname }) => hostname === "www.minnanokaigo.com" && /^\/news\/special\/[^/]+\/?$/.test(pathname),
+    content: ".kenjin-content-wrap",
+    intro: ".sub-catch",
+    hostNames: ["みんなの介護"],
+    // <p><span style="color:…"><b>梅原</b></span>　本文…</p>
+    labelOf(paragraph) {
+      var _a, _b;
+      const first = Array.from(paragraph.childNodes).find((node) => {
+        var _a2;
+        return (_a2 = node.textContent) == null ? void 0 : _a2.trim();
+      });
+      if (!(first instanceof Element) || first.tagName !== "SPAN") return null;
+      const name = first.querySelector(":scope > b");
+      return name && ((_a = name.textContent) == null ? void 0 : _a.trim()) === ((_b = first.textContent) == null ? void 0 : _b.trim()) ? first : null;
+    }
+  };
+  const ARTICLE_SITES = [minnanokaigo];
+  function detectArticle(url) {
+    return ARTICLE_SITES.find((site) => site.matches(url)) ?? null;
+  }
+  const HOST_LABEL = "聞き手";
+  const GUEST_LABEL = "話し手";
+  const HEADING_LABEL = "見出し";
+  const INTRO_LABEL = "前書き";
+  const NAME = /^[^「」『』。、！？!?]{1,20}$/;
+  const SPOKEN_TAGS = /* @__PURE__ */ new Set(["P", "UL", "OL", "BLOCKQUOTE"]);
+  const LEADING_DASH = /^[\s　]*(?:[―—─–]+|ー{2,})[\s　]*/;
+  function readDialogue(site, doc = document) {
+    var _a, _b, _c;
+    const content = doc.querySelector(site.content);
+    if (!content) return [];
+    const narration = (el, speaker) => ({ el, role: "narration", speaker, label: null });
+    const lines = [];
+    const intro = site.intro ? doc.querySelector(site.intro) : null;
+    if ((_a = intro == null ? void 0 : intro.textContent) == null ? void 0 : _a.trim()) lines.push(narration(intro, INTRO_LABEL));
+    let current = null;
+    for (const el of Array.from(content.children)) {
+      const text = (_b = el.textContent) == null ? void 0 : _b.trim();
+      if (!text) continue;
+      if (/^H[1-6]$/.test(el.tagName)) {
+        lines.push(narration(el, HEADING_LABEL));
+        continue;
+      }
+      if (!SPOKEN_TAGS.has(el.tagName)) continue;
+      const label = site.labelOf(el);
+      const name = (_c = label == null ? void 0 : label.textContent) == null ? void 0 : _c.trim();
+      if (name && LEADING_DASH.test(name)) {
+        const host = { role: "host", speaker: HOST_LABEL };
+        lines.push({ el, ...host, label: null });
+        current = name === text ? { role: "guest", speaker: GUEST_LABEL } : host;
+        continue;
+      }
+      if (name && NAME.test(name)) {
+        current = site.hostNames.includes(name) ? { role: "host", speaker: HOST_LABEL } : { role: "guest", speaker: name };
+      } else if (LEADING_DASH.test(text)) {
+        current = { role: "host", speaker: HOST_LABEL };
+      }
+      lines.push(current ? { el, ...current, label: name && NAME.test(name) ? label : null } : narration(el, INTRO_LABEL));
+    }
+    return lines;
+  }
+  function speechOf(line, options) {
+    var _a;
+    const copy = line.el.cloneNode(true);
+    if (line.label) (_a = Array.from(copy.children).find((child) => {
+      var _a2;
+      return (_a2 = child.textContent) == null ? void 0 : _a2.trim();
+    })) == null ? void 0 : _a.remove();
+    return extractSpeechText(copy, options).replace(LEADING_DASH, "");
+  }
+  const TURN_SILENCE = 0.4;
+  const PARAGRAPH_SILENCE = 0.2;
+  class ArticleReader {
+    constructor(lines, deps) {
+      this.lines = lines;
+      this.deps = deps;
+      this.active = false;
+      this.last = -1;
+      this.position = -1;
+    }
+    get reading() {
+      return this.active;
+    }
+    start(from) {
+      this.stop();
+      let previous = null;
+      this.last = -1;
+      this.position = -1;
+      this.lines.forEach((line, index) => {
+        if (index < from) return;
+        if (line.role === "narration" && index !== from && !this.deps.readsNarration()) return;
+        const chunks = this.deps.chunksOf(line);
+        if (!chunks.length) return;
+        const silence = !previous ? 0 : previous.speaker === line.speaker ? PARAGRAPH_SILENCE : TURN_SILENCE;
+        this.active = true;
+        this.last = index;
+        previous = line;
+        chunks.forEach((chunk, n) => {
+          this.deps.queue.enqueue(
+            chunk,
+            () => this.deps.styleOf(line.role),
+            n === 0 ? { leadSilence: silence, onStart: () => this.enter(index) } : {}
+          );
+        });
+      });
+      return this.active;
+    }
+    stop() {
+      this.active = false;
+      this.deps.queue.stopAll();
+      this.deps.onLine(null);
+    }
+    /** 読み上げの列が空になったら呼ぶ。最後の段落まで読み終えていれば true */
+    finish() {
+      if (!this.active) return false;
+      this.active = false;
+      this.deps.onLine(null);
+      return this.position === this.last;
+    }
+    enter(index) {
+      this.position = index;
+      this.deps.onLine(index);
+    }
+  }
+  const POSITION_KEY = "cvb.article.position";
+  const READING_ATTR = "data-cvb-reading";
+  const PAGE_CSS = `
+[${READING_ATTR}] { background: rgba(34,197,94,.16); box-shadow: 0 0 0 8px rgba(34,197,94,.16); border-radius: 2px; }
+`;
+  const BUTTON_CSS = `
+[data-cvb-read-btn="here"] { top: -24px; right: 0; background: #fff; color: #1b1b1b; }
+[data-cvb-read-btn="here"]:hover { background: #dcfce7; }
+`;
+  const HOST_VOICES = ["東北イタコ", "四国めたん"];
+  function runArticle(site) {
+    const lines = readDialogue(site);
+    const guests = [...new Set(lines.filter(({ role }) => role === "guest").map(({ speaker }) => speaker))];
+    if (!guests.length) {
+      log("Article", "話し手の名前が見つからないので、何も出しません");
+      return;
+    }
+    let settings = loadSettings();
+    setDebug(settings.debug);
+    const client = new VoicevoxClient(settings.engineOrigin);
+    const icons = new IconCache(client);
+    let styleOptions = [];
+    let problem = "";
+    let current = null;
+    const queue = new PlaybackQueue({
+      client,
+      getStyleId: () => settings.styleId,
+      getParams: () => ({
+        speedScale: settings.speedScale,
+        volumeScale: settings.volumeScale,
+        pitchScale: settings.pitchScale,
+        intonationScale: settings.intonationScale,
+        prePhonemeLength: settings.prePhonemeLength,
+        postPhonemeLength: settings.postPhonemeLength,
+        pauseLengthScale: settings.pauseLengthScale
+      }),
+      onError: (message) => {
+        problem = message;
+        reader.stop();
+        if (message.includes("接続")) void connect();
+      },
+      onStateChange: (state) => {
+        if (state.idle && reader.finish()) savePosition(null);
+        ui.setPlayback(state);
+        renderStatus();
+      }
+    });
+    const reader = new ArticleReader(lines, {
+      queue,
+      chunksOf: (line) => chunksOf(speechOf(line, sanitizeOptions())),
+      styleOf,
+      readsNarration: () => settings.readNarration,
+      onLine: (index) => {
+        showReading(index);
+        if (index !== null) savePosition(index);
+      }
+    });
+    const startButton = button("▶ 最初から読む", () => {
+      readFrom(settings.readNarration ? 0 : lines.findIndex(({ role }) => role !== "narration"));
+    });
+    const resumeButton = button("続きから読む", () => readFrom(loadPosition() ?? 0));
+    const narration = document.createElement("label");
+    narration.className = "chk";
+    const narrationBox = document.createElement("input");
+    narrationBox.type = "checkbox";
+    narrationBox.checked = settings.readNarration;
+    narrationBox.addEventListener("change", () => update({ readNarration: narrationBox.checked }));
+    narration.append(narrationBox, `前書きと見出しも読む（${HOST_LABEL}の声）`);
+    const starts = document.createElement("div");
+    starts.className = "row";
+    starts.append(startButton, resumeButton);
+    const ui = new UiPanel(settings, {
+      onToggleEnabled: () => {
+      },
+      onStop: stop,
+      onTogglePause: () => queue.snapshot.paused ? queue.resume() : queue.pause(),
+      onReconnect: () => void connect(),
+      onTestSpeak: () => {
+        stop();
+        queue.enqueue(`${HOST_LABEL}の声です。`, () => styleOf("host"));
+        queue.enqueue(`${GUEST_LABEL}の声です。`, () => styleOf("guest"), { leadSilence: 0.4 });
+      },
+      onSpeakSelection: speakSelection,
+      loadIcon: (styleId) => icons.icon(styleId),
+      onChange: update
+    }, void 0, {
+      guestLabel: guests.length === 1 ? guests[0] : GUEST_LABEL,
+      hostLabel: HOST_LABEL,
+      controls: [starts, narration]
+    });
+    function button(label, onClick) {
+      const element = document.createElement("button");
+      element.className = "btn";
+      element.textContent = label;
+      element.addEventListener("click", onClick);
+      return element;
+    }
+    function update(patch) {
+      settings = { ...settings, ...patch };
+      saveSettings(settings);
+      setDebug(settings.debug);
+      ui.setSettings(settings);
+    }
+    function sanitizeOptions() {
+      return {
+        ...DEFAULT_SANITIZE_OPTIONS,
+        urlMode: settings.urlMode,
+        codeMode: settings.codeMode,
+        tableMode: settings.tableMode,
+        readSymbols: settings.readSymbols
+      };
+    }
+    function chunksOf(text) {
+      const chunker = new SpeechChunker({
+        minimumChunkLength: settings.minimumChunkLength,
+        preferredChunkLength: settings.preferredChunkLength,
+        maximumChunkLength: settings.maximumChunkLength
+      });
+      chunker.append(text);
+      return chunker.take(true);
+    }
+    function styleOf(role) {
+      return (role === "guest" ? settings.styleId : settings.questionStyleId) ?? void 0;
+    }
+    function readFrom(index) {
+      problem = "";
+      if (!styleOptions.length) {
+        problem = "VOICEVOX を起動して「再接続」を押してください";
+        renderStatus();
+        return;
+      }
+      if (!reader.start(Math.max(index, 0))) problem = "読み上げる内容がありません";
+      renderStatus();
+    }
+    function stop() {
+      problem = "";
+      reader.stop();
+      renderStatus();
+    }
+    function speakSelection() {
+      const fragment = getSelectionFragment();
+      if (!fragment) {
+        ui.setStatus("先に読みたい部分を選択してください", true);
+        return;
+      }
+      stop();
+      const holder = document.createElement("div");
+      holder.append(fragment);
+      for (const chunk of chunksOf(extractSpeechText(holder, sanitizeOptions()))) queue.enqueue(chunk);
+    }
+    function renderStatus() {
+      const { paused, idle } = queue.snapshot;
+      const saved = loadPosition();
+      resumeButton.hidden = saved === null || reader.reading;
+      if (saved !== null) resumeButton.title = `${lines[saved].speaker}（${saved + 1}／${lines.length} 段落目）から読みます`;
+      if (problem) ui.setStatus(problem, true);
+      else if (idle) ui.setStatus("");
+      else if (current === null) ui.setStatus(paused ? "一時停止中" : "読み上げ中");
+      else ui.setStatus(`${paused ? "一時停止中" : "読み上げ中"}：${lines[current].speaker}（${current + 1}／${lines.length}）`);
+    }
+    function showReading(index) {
+      const before = current === null ? null : lines[current].el;
+      const wasVisible = !before || isVisible(before);
+      before == null ? void 0 : before.removeAttribute(READING_ATTR);
+      current = index;
+      if (index === null) return;
+      const { el } = lines[index];
+      el.setAttribute(READING_ATTR, "");
+      if (wasVisible && !isFullyVisible(el)) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    function loadPosition() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(POSITION_KEY) ?? "null");
+        return (saved == null ? void 0 : saved.path) === location.pathname && lines[saved.index] ? saved.index : null;
+      } catch {
+        return null;
+      }
+    }
+    function savePosition(index) {
+      try {
+        if (index === null) localStorage.removeItem(POSITION_KEY);
+        else localStorage.setItem(POSITION_KEY, JSON.stringify({ path: location.pathname, index }));
+      } catch {
+      }
+    }
+    async function connect() {
+      ui.setConnection("connecting", "接続中…");
+      try {
+        const [version, speakers] = await Promise.all([client.version(), client.speakers()]);
+        styleOptions = flattenStyles(speakers);
+        icons.setOptions(styleOptions);
+        const guest = resolveStyle(styleOptions, settings.styleId);
+        const others = styleOptions.filter(({ speakerUuid }) => speakerUuid !== (guest == null ? void 0 : guest.speakerUuid));
+        const host = styleOptions.find(({ styleId }) => styleId === settings.questionStyleId) ?? resolveStyle(others, null, HOST_VOICES) ?? guest;
+        update({ styleId: (guest == null ? void 0 : guest.styleId) ?? null, speakerLabel: (guest == null ? void 0 : guest.label) ?? "", questionStyleId: (host == null ? void 0 : host.styleId) ?? null });
+        ui.setSpeakers(styleOptions, settings.styleId);
+        ui.setConnection("connected", `v${version}`);
+        problem = guest ? "" : "話者が見つかりません";
+      } catch (e) {
+        warn("VOICEVOX", "connect failed", e);
+        styleOptions = [];
+        ui.setConnection("disconnected", "未接続");
+        problem = `${describeError(e)}。VOICEVOXを起動してください`;
+      }
+      renderStatus();
+    }
+    const style = document.createElement("style");
+    style.textContent = PAGE_CSS;
+    document.head.append(style);
+    syncReadButtons(
+      lines.map(({ el }) => el),
+      "here",
+      (el) => readFrom(lines.findIndex((line) => line.el === el)),
+      { css: BUTTON_CSS }
+    );
+    ui.setSettings(settings);
+    renderStatus();
+    if (!gmAvailable()) warn("Article", "GM_xmlhttpRequest が使えません。fetch へフォールバックします（CORSに注意）");
+    void connect();
+    log("Article", `${site.label}: ${lines.length} 段落、話し手 ${guests.join("・")}`);
+  }
+  function isVisible(el) {
+    const { top, bottom } = el.getBoundingClientRect();
+    return bottom > 0 && top < window.innerHeight;
+  }
+  function isFullyVisible(el) {
+    const { top, bottom } = el.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  }
   function main(site) {
     let settings = loadSettings();
     setDebug(settings.debug);
@@ -2985,6 +3362,11 @@ ${latest.content.textContent}`;
   }
   function boot() {
     if (window.top !== window.self) return;
+    const article = detectArticle(location);
+    if (article) {
+      runArticle(article);
+      return;
+    }
     const site = detectSite(location.hostname);
     if (!site) {
       warn("Main", "対象外のサイトです", location.hostname);
