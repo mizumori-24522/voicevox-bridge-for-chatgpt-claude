@@ -14,6 +14,8 @@ import { gmAvailable } from './http';
 import { IconCache } from './icon-cache';
 import { ChatGptAdapter } from './sites/chatgpt';
 import { DesktopChatFollow } from './desktop-chat-follow';
+import { detectArticle } from './article/sites';
+import { runArticle } from './article/main';
 
 function main(site: Site): void {
   let settings: Settings = loadSettings();
@@ -266,6 +268,11 @@ function main(site: Site): void {
 
 function boot(): void {
   if (window.top !== window.self) return;
+  const article = detectArticle(location);
+  if (article) {
+    runArticle(article);
+    return;
+  }
   const site = detectSite(location.hostname);
   if (!site) {
     warn('Main', '対象外のサイトです', location.hostname);

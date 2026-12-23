@@ -20,6 +20,18 @@ export type PlaybackSnapshot = {
   idle: boolean;
 };
 
+export type EnqueueOptions = {
+  /** この文の前に足す無音（秒） */
+  leadSilence?: number;
+  /** この文の音が鳴り始めるときに呼ぶ */
+  onStart?: () => void;
+};
+
+/** 関数を渡すと、合成する直前に話者を決める（読んでいる途中で声を変えられる） */
+type StyleChoice = number | (() => number | undefined);
+type QueuedText = EnqueueOptions & { text: string; styleId?: StyleChoice };
+type QueuedAudio = { wav: ArrayBuffer; onStart?: () => void };
+
 /** 再生中に先読み合成しておくチャンク数。文と文の間の無音をなくすための肝。 */
 const LOOKAHEAD = 2;
 /** notify の取りこぼしで固まらないための保険 */
@@ -32,8 +44,8 @@ const WAIT_TIMEOUT_MS = 150;
  * 次の文の合成が進む。再生は常に 1 本だけで、音声は重ならない。
  */
 export class PlaybackQueue {
-  private textQueue: { text: string; styleId?: number }[] = [];
-  private audioQueue: ArrayBuffer[] = [];
+  private textQueue: QueuedText[] = [];
+  private audioQueue: QueuedAudio[] = [];
   private synthRunning = false;
   private playRunning = false;
   private currentAudio: HTMLAudioElement | null = null;
@@ -48,10 +60,10 @@ export class PlaybackQueue {
   constructor(private deps: QueueDeps) {}
 
   /** styleId を渡すと、そのチャンクだけ指定の話者で読む（省略時は今選んでいる話者） */
-  enqueue(text: string, styleId?: number): void {
+  enqueue(text: string, styleId?: StyleChoice, options: EnqueueOptions = {}): void {
     const t = text.trim();
     if (!t) return;
-    this.textQueue.push({ text: t, styleId });
+    this.textQueue.push({ ...options, text: t, styleId });
     log('Playback', 'enqueue', t.slice(0, 40));
     this.notify();
     this.emit();
@@ -166,25 +178,27 @@ export class PlaybackQueue {
           continue;
         }
 
-        const styleId = this.textQueue[0].styleId ?? this.deps.getStyleId();
+        const choice = this.textQueue[0].styleId;
+        const styleId = (typeof choice === 'function' ? choice() : choice) ?? this.deps.getStyleId();
         if (styleId === null) {
           this.textQueue = [];
           this.deps.onError('話者が選択されていません');
           break;
         }
 
-        const { text } = this.textQueue.shift()!;
+        const { text, leadSilence = 0, onStart } = this.textQueue.shift()!;
+        const params = this.deps.getParams();
         const controller = new AbortController();
         this.abortController = controller;
         try {
           const wav = await this.deps.client.synthesize(
             text,
             styleId,
-            this.deps.getParams(),
+            leadSilence > 0 ? { ...params, prePhonemeLength: params.prePhonemeLength + leadSilence } : params,
             controller.signal,
           );
           if (gen !== this.generation) break;
-          this.audioQueue.push(wav);
+          this.audioQueue.push({ wav, onStart });
           this.notify();
           this.emit();
           void this.playLoop();
@@ -227,8 +241,9 @@ export class PlaybackQueue {
           await this.wait();
           continue;
         }
-        const wav = this.audioQueue.shift()!;
+        const { wav, onStart } = this.audioQueue.shift()!;
         this.notify();
+        onStart?.();
         this.emit();
         await this.play(wav, gen);
       }

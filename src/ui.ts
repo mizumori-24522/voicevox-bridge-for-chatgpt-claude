@@ -15,6 +15,14 @@ export type UiCallbacks = {
   loadIcon: (styleId: number) => Promise<string | null>;
 };
 
+/** 対談記事のページで使うときの、パネルの中身 */
+export type ArticlePanel = {
+  guestLabel: string;
+  hostLabel: string;
+  /** 再生ボタンの上に置く、記事用の操作 */
+  controls: HTMLElement[];
+};
+
 export type ConnectionState = 'connecting' | 'connected' | 'disconnected';
 
 const CSS = `
@@ -82,12 +90,15 @@ export class UiPanel {
     private cb: UiCallbacks,
     /** 指定すると、画面の右下に浮かべずにこの要素の中へ置く（Codex の読み上げページ用） */
     private container?: HTMLElement,
+    /** 指定すると、チャット用の項目を隠して、対談記事用のパネルにする */
+    private article?: ArticlePanel,
   ) {
     this.host = document.createElement('div');
     this.host.id = 'voicevox-bridge-root';
     this.root = this.host.attachShadow({ mode: 'open' });
     this.render();
     if (container) this.host.classList.add('embedded');
+    if (article) this.host.classList.add('article');
     (container ?? document.body).appendChild(this.host);
   }
 
@@ -96,6 +107,9 @@ export class UiPanel {
     style.textContent = CSS + PICKER_CSS + `
       :host(.embedded) .panel { position: static; width: auto; box-shadow: none; }
       :host(.embedded) .chat-only { display: none; }
+      :host(.article) .chat-only:not(.voice-row), :host(.article) .not-article { display: none; }
+      .controls { display: grid; gap: 7px; }
+      .controls[hidden], .btn[hidden] { display: none; }
       :host(.embedded) .picker { right: 16px; width: min(460px, calc(100vw - 32px)); }
     `;
 
@@ -108,9 +122,9 @@ export class UiPanel {
         <span id="conn" style="font-size:11px;opacity:.75">未接続</span>
       </div>
       <div class="body" id="body">
-        <div class="row" id="voiceSlot"></div>
-        <div class="row chat-only" title="自分の質問を「🔊 この質問を読む」で読むときの声">
-          <label>質問</label>
+        <div class="row"><label id="voiceLabel" hidden></label><div class="slot" id="voiceSlot"></div></div>
+        <div class="row chat-only voice-row" id="questionRow" title="自分の質問を「🔊 この質問を読む」で読むときの声">
+          <label id="questionLabel">質問</label>
           <div class="slot" id="questionVoiceSlot"></div>
         </div>
         <div class="row">
@@ -128,8 +142,9 @@ export class UiPanel {
           <input type="range" id="gap" min="0" max="0.3" step="0.01">
           <span class="val" id="gapVal"></span>
         </div>
+        <div class="controls" id="articleControls" hidden></div>
         <div class="row">
-          <button class="btn fit" id="toggle">🔊 ON</button>
+          <button class="btn fit not-article" id="toggle">🔊 ON</button>
           <button class="btn" id="pause" disabled title="今の文で止め、続きは「再開」で読みます">⏸ 一時停止</button>
           <button class="btn stop" id="stop">■ STOP</button>
         </div>
@@ -168,7 +183,7 @@ export class UiPanel {
             <label class="chk" title="ファイル名やパスの中の _ - . / を読み上げます">
               <input type="checkbox" id="readSymbols">記号を読む（_ - . /）</label>
             <label class="chk chat-only"><input type="checkbox" id="readOnOpen">チャットを開いたら最新の回答を読む</label>
-            <label class="chk"><input type="checkbox" id="stopOnNew">新しい質問で読み上げ停止</label>
+            <label class="chk not-article"><input type="checkbox" id="stopOnNew">新しい質問で読み上げ停止</label>
             <label class="chk chat-only" title="「▶ ここから続けて読む」のとき、間の質問も質問用の声で読みます">
               <input type="checkbox" id="contQuestions">続けて読むとき、質問も読む</label>
             <label class="chk chat-only" title="返答中に文章がしばらく出てこないとき、声で知らせます">
@@ -202,6 +217,16 @@ export class UiPanel {
       contQuestions: q('contQuestions'), thinking: q('thinking'), thinkingSec: q('thinkingSec'),
       test: q('test'), reconnect: q('reconnect'), speakSel: q('speakSel'),
     };
+
+    if (this.article) {
+      const { guestLabel, hostLabel, controls } = this.article;
+      q('voiceLabel').textContent = guestLabel;
+      q('voiceLabel').hidden = false;
+      q('questionLabel').textContent = hostLabel;
+      q('questionRow').title = `${hostLabel}の言葉を読む声`;
+      q('articleControls').hidden = false;
+      q('articleControls').append(...controls);
+    }
 
     this.root.querySelector('.head')!.addEventListener('click', () => {
       this.collapsed = !this.collapsed;
@@ -243,7 +268,7 @@ export class UiPanel {
       host: this.host,
       loadIcon: this.cb.loadIcon,
       compact: true,
-      emptyLabel: '回答と同じ声',
+      emptyLabel: this.article ? '話し手と同じ声' : '回答と同じ声',
       onSelect: (opt) =>
         this.cb.onChange({
           questionStyleId: opt.styleId,
