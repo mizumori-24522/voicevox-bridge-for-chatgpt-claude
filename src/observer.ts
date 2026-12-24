@@ -64,6 +64,7 @@ export class ChatObserver {
   private mo: MutationObserver | null = null;
   private timer: number | null = null;
   private scheduled = false;
+  private lastTickAt = 0;
 
   private currentMessageId: string | null = null;
   private tracker = new StreamTracker();
@@ -150,7 +151,17 @@ export class ChatObserver {
     this.chunker.clear();
   }
 
+  /** 裏のタブでタイマーが間引かれている間に、外の時計から確認を促す */
+  poke(): void {
+    if (Date.now() - this.lastTickAt >= TICK_MS) this.tick();
+  }
+
   private schedule(): void {
+    if (document.hidden) {
+      // 裏のタブでは描画が止まり requestAnimationFrame が来ないので、その場で確認する
+      this.poke();
+      return;
+    }
     if (this.scheduled) return;
     this.scheduled = true;
     requestAnimationFrame(() => {
@@ -164,6 +175,7 @@ export class ChatObserver {
   }
 
   private tick(): void {
+    this.lastTickAt = Date.now();
     const adapter = this.deps.adapter;
 
     // --- 会話の切り替え検出（SPA 遷移・新規チャットの URL 確定） ---

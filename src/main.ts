@@ -5,6 +5,7 @@ import { PlaybackQueue } from './playback-queue';
 import { detectSite } from './sites';
 import type { Site } from './sites/types';
 import { ChatObserver } from './observer';
+import { keepAliveInBackground } from './background-tab';
 import { UiPanel } from './ui';
 import { DEFAULT_SANITIZE_OPTIONS, extractSpeechText, type SanitizeOptions } from './speech-sanitizer';
 import { SpeechChunker, type ChunkerOptions } from './chunker';
@@ -16,6 +17,9 @@ import { ChatGptAdapter } from './sites/chatgpt';
 import { DesktopChatFollow } from './desktop-chat-follow';
 import { detectArticle } from './article/sites';
 import { runArticle } from './article/main';
+
+/** ページ側の window。Tampermonkey の外（テストなど）には無い */
+declare const unsafeWindow: (Window & typeof globalThis) | undefined;
 
 function main(site: Site): void {
   let settings: Settings = loadSettings();
@@ -220,6 +224,11 @@ function main(site: Site): void {
   }
 
   observer.start();
+  keepAliveInBackground({
+    isActive: () => settings.enabled && adapter.isGenerating(),
+    onBeat: () => observer.poke(),
+    pageWindow: site.rendersOnAnimationFrame && typeof unsafeWindow !== 'undefined' ? unsafeWindow : null,
+  });
   adapter.onSubmit(() => observer.notifySubmitted());
   void connect();
 

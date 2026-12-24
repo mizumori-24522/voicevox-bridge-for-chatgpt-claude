@@ -216,6 +216,7 @@ GitHub Desktop の Pull は、フォルダの中のファイルを新しい版�
 | 「再生がブロックされました」 | ページを一度クリックしてから質問し直す（ブラウザの自動再生制限のため） |
 | 同じ文を二重に読む | 古い「ChatGPT → / Claude → VOICEVOX Bridge」がオンのままでないか確認する |
 | 読み上げが始まらない | パネルが 🔊 ON か確認する |
+| 別のタブを見ている間、Claude を読まない・遅れる | 1.3.1 以上か確認する。読み始めが 5 秒ほど遅れるのは正常（Claude が裏のタブでは文章をまとめて出すため）。それでも止まるときは、Chrome の「設定 → パフォーマンス → 常にアクティブにするサイト」に `claude.ai` を足す |
 | パネルが出ない | Tampermonkey でスクリプトが有効か確認する |
 | 途中で止まる | 詳細設定の「デバッグログ」を ON にし、Console の `[Observer]` のログを添えて [Issues](https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude/issues) へ |
 
@@ -283,6 +284,7 @@ tests/
 | --- | --- |
 | `sites/claude.ts` / `sites/chatgpt.ts` | サイトの DOM 依存を全部ここへ隔離。サイトの UI が変わったらここだけ直す |
 | `observer.ts` | MutationObserver + 200ms ポーリング。mutation を直接 TTS へ流さない |
+| `background-tab.ts` | 別のタブを見ている間も、Claude の文章の表示と読み上げの確認を進める |
 | `text-diff.ts` | 「消費済み文字数」を持ち、再描画されても同じ文章を二度読まない |
 | `chunker.ts` | `。！？` と改行を境界に、35〜180 文字の自然な単位へ切り出す |
 | `speech-sanitizer.ts` | DOM 構造を根拠に、コード・表・URL・出典を処理。サイト固有の読み飛ばしは `sites/` から受け取る |

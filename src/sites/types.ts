@@ -67,6 +67,11 @@ export type Site = {
   id: SiteId;
   /** 画面やログに出す名前 */
   label: string;
+  /**
+   * 届いた文章を描画に合わせてページへ出すサイトなら true。
+   * 裏のタブでは描画が止まるので、代わりに動かす（background-tab.ts）。
+   */
+  rendersOnAnimationFrame?: boolean;
   createAdapter(): SiteAdapter;
   sanitize: SiteSanitizeRules;
   readButtons: ReadButtonLayout;
