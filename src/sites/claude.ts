@@ -204,6 +204,7 @@ function isClaudeChrome(el: Element): boolean {
 export const claudeSite: Site = {
   id: 'claude',
   label: 'Claude',
+  rendersOnAnimationFrame: true,
   // チャットと Claude Code（/code）は同じ claude.ai の中で行き来できるので、URL を見て切り替える
   createAdapter: () => new SwitchAdapter(new ClaudeAdapter(), new ClaudeCodeAdapter(), isClaudeCodePath),
   sanitize: {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.3.0
+// @version      1.3.1
 // @author       mizumori-24522
 // @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする。対談記事は聞き手と話し手を別々の声で読む
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
@@ -15,6 +15,7 @@
 // @connect      127.0.0.1
 // @connect      localhost
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -1224,6 +1225,7 @@
   const claudeSite = {
     id: "claude",
     label: "Claude",
+    rendersOnAnimationFrame: true,
     // チャットと Claude Code（/code）は同じ claude.ai の中で行き来できるので、URL を見て切り替える
     createAdapter: () => new SwitchAdapter(new ClaudeAdapter(), new ClaudeCodeAdapter(), isClaudeCodePath),
     sanitize: {
@@ -1517,6 +1519,7 @@ ${el.textContent ?? ""}
       this.mo = null;
       this.timer = null;
       this.scheduled = false;
+      this.lastTickAt = 0;
       this.currentMessageId = null;
       this.tracker = new StreamTracker();
       this.lastUserMessageId = null;
@@ -1560,7 +1563,15 @@ ${el.textContent ?? ""}
     resetBuffers() {
       this.chunker.clear();
     }
+    /** 裏のタブでタイマーが間引かれている間に、外の時計から確認を促す */
+    poke() {
+      if (Date.now() - this.lastTickAt >= TICK_MS) this.tick();
+    }
     schedule() {
+      if (document.hidden) {
+        this.poke();
+        return;
+      }
       if (this.scheduled) return;
       this.scheduled = true;
       requestAnimationFrame(() => {
@@ -1572,6 +1583,7 @@ ${el.textContent ?? ""}
       return extractSpeechText(content, this.deps.getSanitizeOptions());
     }
     tick() {
+      this.lastTickAt = Date.now();
       const adapter = this.deps.adapter;
       if (location.pathname !== this.conversationPath) {
         const prevKey = this.deps.adapter.conversationKey(this.conversationPath);
@@ -1746,6 +1758,107 @@ ${el.textContent ?? ""}
       this.armed = false;
       this.live = true;
     }
+  }
+  const ACTIVE_BEAT_MS = 100;
+  const IDLE_BEAT_MS = 1e3;
+  function wrapAnimationFrames(win, now = () => performance.now()) {
+    const request2 = win.requestAnimationFrame.bind(win);
+    const cancel = win.cancelAnimationFrame.bind(win);
+    const pending = /* @__PURE__ */ new Map();
+    win.requestAnimationFrame = (callback) => {
+      const id = request2((time) => {
+        pending.delete(id);
+        callback(time);
+      });
+      pending.set(id, callback);
+      return id;
+    };
+    win.cancelAnimationFrame = (id) => {
+      pending.delete(id);
+      cancel(id);
+    };
+    return {
+      flush: () => {
+        for (const [id, callback] of [...pending]) {
+          if (!pending.delete(id)) continue;
+          cancel(id);
+          try {
+            callback(now());
+          } catch (e) {
+            warn("Background", "描画の処理でエラー", e);
+          }
+        }
+      }
+    };
+  }
+  function createClock() {
+    let worker = null;
+    let timer = null;
+    let waiting = null;
+    const fire = () => {
+      const cb = waiting;
+      waiting = null;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      cb == null ? void 0 : cb();
+    };
+    try {
+      const url = URL.createObjectURL(
+        new Blob(["onmessage = (e) => setTimeout(() => postMessage(0), e.data);"], { type: "text/javascript" })
+      );
+      worker = new Worker(url);
+      worker.onmessage = fire;
+      worker.onerror = () => {
+        log("Background", "Worker が使えないので普通のタイマーで続ける");
+        worker == null ? void 0 : worker.terminate();
+        worker = null;
+      };
+    } catch {
+      worker = null;
+    }
+    return {
+      after: (ms, cb) => {
+        waiting = cb;
+        worker == null ? void 0 : worker.postMessage(ms);
+        timer = setTimeout(fire, ms);
+      },
+      stop: () => {
+        waiting = null;
+        if (timer !== null) clearTimeout(timer);
+        worker == null ? void 0 : worker.terminate();
+        worker = null;
+      }
+    };
+  }
+  function keepAliveInBackground(deps) {
+    const frames = deps.pageWindow ? wrapAnimationFrames(deps.pageWindow) : null;
+    let clock = null;
+    const beat = () => {
+      if (!clock) return;
+      let active = false;
+      try {
+        active = deps.isActive();
+        if (active) frames == null ? void 0 : frames.flush();
+        deps.onBeat();
+      } catch (e) {
+        warn("Background", "裏のタブでの確認に失敗", e);
+      }
+      clock == null ? void 0 : clock.after(active ? ACTIVE_BEAT_MS : IDLE_BEAT_MS, beat);
+    };
+    const update = () => {
+      if (document.hidden === (clock !== null)) return;
+      if (document.hidden) {
+        log("Background", "裏のタブになった");
+        clock = createClock();
+        beat();
+      } else {
+        log("Background", "前面に戻った");
+        clock == null ? void 0 : clock.stop();
+        clock = null;
+      }
+    };
+    document.addEventListener("visibilitychange", update);
+    update();
   }
   const RECENT_LIMIT = 5;
   function pushRecent(list, styleId, limit = RECENT_LIMIT) {
@@ -3319,6 +3432,11 @@ ${latest.content.textContent}`;
       warn("Main", "GM_xmlhttpRequest が使えません。fetch へフォールバックします（CORSに注意）");
     }
     observer.start();
+    keepAliveInBackground({
+      isActive: () => settings.enabled && adapter.isGenerating(),
+      onBeat: () => observer.poke(),
+      pageWindow: site.rendersOnAnimationFrame && typeof unsafeWindow !== "undefined" ? unsafeWindow : null
+    });
     adapter.onSubmit(() => observer.notifySubmitted());
     void connect();
     window.setInterval(() => {

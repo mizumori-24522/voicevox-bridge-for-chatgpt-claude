@@ -29,7 +29,8 @@ export default defineConfig({
           'https://www.minnanokaigo.com/news/special/*',
         ],
         connect: ['127.0.0.1', 'localhost'],
-        grant: ['GM_xmlhttpRequest'],
+        // unsafeWindow は、裏のタブで止まるページの描画を代わりに動かすため（src/background-tab.ts）
+        grant: ['GM_xmlhttpRequest', 'unsafeWindow'],
         'run-at': 'document-idle',
       },
       build: { fileName: FILE, autoGrant: false },
