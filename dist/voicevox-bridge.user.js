@@ -1795,6 +1795,7 @@ ${el.textContent ?? ""}
     let worker = null;
     let timer = null;
     let waiting = null;
+    let turn = 0;
     const fire = () => {
       const cb = waiting;
       waiting = null;
@@ -1804,10 +1805,12 @@ ${el.textContent ?? ""}
     };
     try {
       const url = URL.createObjectURL(
-        new Blob(["onmessage = (e) => setTimeout(() => postMessage(0), e.data);"], { type: "text/javascript" })
+        new Blob(["onmessage = (e) => setTimeout(() => postMessage(e.data.turn), e.data.ms);"], { type: "text/javascript" })
       );
       worker = new Worker(url);
-      worker.onmessage = fire;
+      worker.onmessage = (e) => {
+        if (e.data === turn) fire();
+      };
       worker.onerror = () => {
         log("Background", "Worker が使えないので普通のタイマーで続ける");
         worker == null ? void 0 : worker.terminate();
@@ -1819,7 +1822,8 @@ ${el.textContent ?? ""}
     return {
       after: (ms, cb) => {
         waiting = cb;
-        worker == null ? void 0 : worker.postMessage(ms);
+        turn++;
+        worker == null ? void 0 : worker.postMessage({ ms, turn });
         timer = setTimeout(fire, ms);
       },
       stop: () => {

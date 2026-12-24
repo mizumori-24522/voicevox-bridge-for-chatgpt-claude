@@ -115,6 +115,22 @@ describe('keepAliveInBackground', () => {
     expect(onBeat).toHaveBeenCalledTimes(beats);
   });
 
+  it('does not speed up when the worker answers after the ordinary timer', () => {
+    vi.stubGlobal('Worker', class {
+      onmessage: ((e: { data: number }) => void) | null = null;
+      postMessage({ ms, turn }: { ms: number; turn: number }) {
+        setTimeout(() => this.onmessage?.({ data: turn }), ms + 5);
+      }
+      terminate() {}
+    });
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:test' }));
+    const onBeat = vi.fn();
+    keepAliveInBackground({ isActive: () => true, onBeat });
+    setHidden(true);
+    vi.advanceTimersByTime(5000);
+    expect(onBeat.mock.calls.length).toBeLessThanOrEqual(51);
+  });
+
   it('keeps beating on the ordinary timer when the page refuses the worker', () => {
     vi.stubGlobal('Worker', class {
       constructor() {

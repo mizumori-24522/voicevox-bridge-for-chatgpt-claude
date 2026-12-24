@@ -64,6 +64,8 @@ function createClock(): { after: (ms: number, cb: () => void) => void; stop: () 
   let worker: Worker | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let waiting: (() => void) | null = null;
+  /** 今待っている合図の番号。先にタイマーが鳴ったあとで届く、古い Worker の合図を捨てるため */
+  let turn = 0;
 
   const fire = () => {
     const cb = waiting;
@@ -74,10 +76,12 @@ function createClock(): { after: (ms: number, cb: () => void) => void; stop: () 
   };
   try {
     const url = URL.createObjectURL(
-      new Blob(['onmessage = (e) => setTimeout(() => postMessage(0), e.data);'], { type: 'text/javascript' }),
+      new Blob(['onmessage = (e) => setTimeout(() => postMessage(e.data.turn), e.data.ms);'], { type: 'text/javascript' }),
     );
     worker = new Worker(url);
-    worker.onmessage = fire;
+    worker.onmessage = (e) => {
+      if (e.data === turn) fire();
+    };
     worker.onerror = () => {
       log('Background', 'Worker が使えないので普通のタイマーで続ける');
       worker?.terminate();
@@ -90,7 +94,8 @@ function createClock(): { after: (ms: number, cb: () => void) => void; stop: () 
   return {
     after: (ms, cb) => {
       waiting = cb;
-      worker?.postMessage(ms);
+      turn++;
+      worker?.postMessage({ ms, turn });
       timer = setTimeout(fire, ms);
     },
     stop: () => {
