@@ -175,6 +175,47 @@ describe('ClaudeAdapter', () => {
     expect(extractSpeechText(adapter.contentOfTurn(turn), OPTS)).toBe('');
   });
 
+  /** 2026-12-27 の構造。1 つの回答の中に、本文の枠と検索の表示が交互に並ぶ */
+  const splitAnswer = (parts: string[]) => {
+    const chat = new FakeClaude();
+    chat.addUser('調べて');
+    chat.addAssistant('t1-hub-reply');
+    const status = (t: string) =>
+      `<div data-testid="TurnStatus" data-cds="TurnStatus"><span>${t}</span></div><span></span>`;
+    const column = chat.message('t1-hub-reply').querySelector('[data-transcript-engine-root]')!.parentElement!;
+    column.innerHTML =
+      parts
+        .map((p) => `${status('ウェブを検索しました')}<div data-reply-words="true"><div><div data-cds="Prose"><div>${p}</div></div></div></div>`)
+        .join('') + '<div data-empty></div>';
+    return { chat, column };
+  };
+
+  it('reads every part of an answer that is split by searches, including the table', () => {
+    splitAnswer([
+      '<p>まず調べます。</p>',
+      '<p>結果です。</p><table><tbody><tr><td>表の中身</td></tr></tbody></table>',
+      '<p>最後のまとめです。</p>',
+    ]);
+    const adapter = new ClaudeAdapter();
+    const [turn] = adapter.assistantTurns();
+    expect(extractSpeechText(adapter.contentOfTurn(turn), { ...OPTS, tableMode: 'read' })).toBe(
+      'まず調べます。\n結果です。\n表の中身\n最後のまとめです。',
+    );
+  });
+
+  it('reads an answer without a search in the same layout', () => {
+    splitAnswer(['<p>検索のない回答です。</p>']);
+    const adapter = new ClaudeAdapter();
+    expect(extractSpeechText(adapter.getLatestAssistantMessage()!.content, OPTS)).toBe('検索のない回答です。');
+  });
+
+  it('does not take text inside a status line for the body', () => {
+    const { column } = splitAnswer(['<p>本文です。</p>']);
+    column.querySelector('[data-cds="TurnStatus"]')!.innerHTML = '<div data-cds="Prose">考えた内容</div>';
+    const adapter = new ClaudeAdapter();
+    expect(extractSpeechText(adapter.getLatestAssistantMessage()!.content, OPTS)).toBe('本文です。');
+  });
+
   it('detects generation from the stop button before the body appears', () => {
     const chat = new FakeClaude();
     const adapter = new ClaudeAdapter();
@@ -239,6 +280,28 @@ describe('ChatObserver on Claude', () => {
     settle();
 
     expect(chunks.join('')).toBe('検索した結果をお伝えします。試験は年に二回あります。');
+    observer.stop();
+  });
+
+  it('goes on reading live when more text appears after a search in the middle', () => {
+    const chat = new FakeClaude();
+    const { observer, chunks } = makeObserver();
+    observer.start();
+    observer.notifySubmitted();
+    chat.addUser('調べて');
+    chat.addAssistant('t1-hub-reply', { streaming: true });
+    const column = chat.message('t1-hub-reply').querySelector('[data-transcript-engine-root]')!.parentElement!;
+    const part = (t: string) => `<div data-reply-words="true"><div data-cds="Prose"><p>${t}</p></div></div>`;
+    column.innerHTML = part('まず見られる場所を調べてまいります。');
+    pump();
+    column.insertAdjacentHTML('beforeend', '<div data-cds="TurnStatus">ウェブを検索しています</div>');
+    vi.advanceTimersByTime(20000);
+    column.insertAdjacentHTML('beforeend', part('調べた結果をここからお伝えします。'));
+    pump();
+    chat.finish('t1-hub-reply');
+    settle();
+    settle();
+    expect(chunks.join('')).toBe('まず見られる場所を調べてまいります。調べた結果をここからお伝えします。');
     observer.stop();
   });
 
