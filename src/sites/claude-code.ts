@@ -1,4 +1,5 @@
 import { log, warn } from '../logger';
+import { replyColumn } from './claude-column';
 import type { AssistantMessage, SiteAdapter } from './types';
 
 /**
@@ -50,7 +51,6 @@ const ROW_SEL = '[data-testid="transcript-row"]';
 const ASSISTANT_SEL = '[data-testid="assistant-message"]';
 const USER_SEL = '[data-testid="user-message"]';
 const USER_TURN_SEL = '[data-cds="UserMessage"]';
-const ENGINE_ROOT_SEL = '[data-transcript-engine-root]';
 const COMPOSER_SELECTORS = [
   '[data-testid="code-prompt-input"]',
   '[data-cds="ChatComposer"] [contenteditable="true"]',
@@ -127,13 +127,13 @@ export class ClaudeCodeAdapter implements SiteAdapter {
   /** 本文を持つ回答の行を出現順に全部返す（ツールだけの行には読むものが無い） */
   assistantTurns(): HTMLElement[] {
     return Array.from(document.querySelectorAll<HTMLElement>(ASSISTANT_SEL)).filter(
-      (turn) => turn.querySelector(ENGINE_ROOT_SEL) !== null,
+      (turn) => replyColumn(turn) !== null,
     );
   }
 
   /** 回答の行から本文の列を取り出す。列の中のツール表示などは sanitize 側で読み飛ばす */
   contentOfTurn(turn: HTMLElement): Element {
-    return this.columnOf(turn) ?? turn;
+    return replyColumn(turn) ?? turn;
   }
 
   userTurns(): HTMLElement[] {
@@ -158,7 +158,7 @@ export class ClaudeCodeAdapter implements SiteAdapter {
     const parts = this.cache.parts;
     reply.rows.forEach((row, i) => {
       const turn = row.querySelector<HTMLElement>(ASSISTANT_SEL);
-      const column = turn ? this.columnOf(turn) : null;
+      const column = turn ? replyColumn(turn) : null;
       if (!column) return;
       // 行番号が無い構造では、見えている順番で代用する（仮想化への強さは落ちる）
       parts.set(rowIndex(row) ?? i, column.cloneNode(true) as Element);
@@ -243,11 +243,6 @@ export class ClaudeCodeAdapter implements SiteAdapter {
     if (ok) log('ClaudeCode', 'probe ok', detail);
     else warn('ClaudeCode', 'DOM を認識できません', detail);
     return { ok, detail };
-  }
-
-  private columnOf(turn: HTMLElement): Element | null {
-    const column = turn.querySelector(ENGINE_ROOT_SEL)?.parentElement;
-    return column && column !== turn ? column : null;
   }
 
   /**

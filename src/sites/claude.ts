@@ -1,5 +1,6 @@
 import { log, warn } from '../logger';
 import { ClaudeCodeAdapter, isClaudeCodeChrome, isClaudeCodePath, rowsContiguous } from './claude-code';
+import { replyColumn } from './claude-column';
 import { SwitchAdapter } from './switch-adapter';
 import type { AssistantMessage, Site, SiteAdapter } from './types';
 
@@ -24,6 +25,15 @@ import type { AssistantMessage, Site, SiteAdapter } from './types';
  *         <div><div data-testid="message-actions">                         ← コピー等のボタン列
  *   入力欄: <div data-testid="chat-input" contenteditable="true">
  *   送信:   <button data-testid="chat-input-send">（生成中は data-testid="chat-input-stop" に替わる）
+ *
+ * ■ 2026-12-27 に確認した違い
+ *   data-transcript-engine-root が無くなり、列の中に本文の枠が並ぶ形になった。
+ *     <div>                                          ← 本文の列
+ *       <div data-cds="TurnStatus">…
+ *       <div data-reply-words="true">…Prose         ← 検索の前の本文
+ *       <div data-cds="TurnStatus">ウェブを検索しました
+ *       <div data-reply-words="true">…Prose         ← 検索の後の本文
+ *   data-perf-row は行の内側の <article> へ移った。行の data-index は残っている。
  *   会話の URL: /chat/<uuid>（新規チャットは /new。送信した瞬間に /chat/<uuid> へ変わる）
  *
  * ■ 生成中の流れ（同日、実際に質問を送って記録）
@@ -38,8 +48,6 @@ import type { AssistantMessage, Site, SiteAdapter } from './types';
 const ASSISTANT_SEL = '[data-testid="assistant-message"]';
 const USER_SEL = '[data-testid="user-message"]';
 const USER_TURN_SEL = '[data-cds="UserMessage"]';
-const ENGINE_ROOT_SEL = '[data-transcript-engine-root]';
-const CONTENT_SELECTORS = ['[data-cds="Prose"]', '[data-perf-reply-text]', '.standard-markdown'];
 const COMPOSER_SELECTORS = [
   '[data-testid="chat-input"]',
   '[data-composer-editor]',
@@ -71,13 +79,7 @@ export class ClaudeAdapter implements SiteAdapter {
    * 列の中の検索・思考の表示（TurnStatus）は speech-sanitizer 側で読み飛ばす。
    */
   contentOfTurn(turn: HTMLElement): Element {
-    const column = turn.querySelector(ENGINE_ROOT_SEL)?.parentElement;
-    if (column && column !== turn) return column;
-    for (const sel of CONTENT_SELECTORS) {
-      const hit = turn.querySelector(sel);
-      if (hit) return hit;
-    }
-    return turn;
+    return replyColumn(turn) ?? turn;
   }
 
   /**
@@ -125,7 +127,7 @@ export class ClaudeAdapter implements SiteAdapter {
   isGenerating(): boolean {
     if (document.querySelector('[data-testid="chat-input-stop"]')) return true;
     if (document.querySelector(`${ASSISTANT_SEL}[data-is-streaming="true"]`)) return true;
-    if (document.querySelector('[data-testid="transcript-row"][data-perf-row-streaming="true"]')) return true;
+    if (document.querySelector('[data-perf-row-streaming="true"]')) return true;
     return false;
   }
 

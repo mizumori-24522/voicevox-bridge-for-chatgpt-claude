@@ -259,6 +259,7 @@ src/
     types.ts              サイト部品の約束事（SiteAdapter など）
     index.ts              detectSite(): claude.ai → Claude、chatgpt.com → ChatGPT
     claude.ts             Claude の DOM の読み方、読み飛ばす部品、ボタンの置き場所
+    claude-column.ts      Claude の回答から、本文をすべて含む列を探す（チャットと Claude Code で共通）
     claude-code.ts        Claude Code（claude.ai/code）の DOM の読み方。1回の返答が何行にも分かれるのをまとめる
     switch-adapter.ts     claude.ai の中で、チャットと /code を URL で切り替える
     chatgpt.ts            ChatGPT の DOM の読み方、ボタンの置き場所
@@ -326,6 +327,7 @@ tests/
     <div><div data-testid="message-actions">…</div></div>              ← 読まない
 ```
 
+- 2026-12-27 には `data-transcript-engine-root` が無くなり、本文の枠は `data-reply-words` になっていた。検索が挟まると、この枠が 1 つの回答に何個も並ぶ
 - 回答の同一性は `data-turn-key`（生成の最初から最後まで変わらない）。質問は本文で同一性を見る
 - 送信直後は回答の枠だけが現れ、`data-is-streaming` も本文もまだ無い。生成中の判定は停止ボタン `[data-testid="chat-input-stop"]` と `data-is-streaming="true"` の両方を見る
 - 入力欄は `[data-testid="chat-input"]`、送信ボタンは `[data-testid="chat-input-send"]`

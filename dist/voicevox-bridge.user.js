@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.3.1
+// @version      1.3.2
 // @author       mizumori-24522
 // @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする。対談記事は聞き手と話し手を別々の声で読む
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
@@ -555,7 +555,7 @@
   const ASSISTANT_SEL$2 = '[data-message-author-role="assistant"]';
   const USER_SEL$2 = '[data-message-author-role="user"]';
   const USER_BUBBLE_SEL = "[data-user-message-bubble]";
-  const CONTENT_SELECTORS$1 = [
+  const CONTENT_SELECTORS = [
     '[data-markdown-text-style="assistant-message"]',
     ".markdown",
     '[class*="markdown"]',
@@ -711,7 +711,7 @@
     }
     /** 本文（markdown レンダリング結果）のルート。無ければ要素自身。 */
     findContentRoot(el) {
-      for (const sel of CONTENT_SELECTORS$1) {
+      for (const sel of CONTENT_SELECTORS) {
         const hit = el.querySelector(sel);
         if (hit) return hit;
       }
@@ -813,11 +813,30 @@
       alignQuestion: alignQuestionButton
     }
   };
+  const BODY_SEL = [
+    "[data-reply-words]",
+    "[data-transcript-engine-root]",
+    '[data-cds="Prose"]',
+    "[data-perf-reply-text]"
+  ].join(", ");
+  const NOT_BODY_SEL = '[data-cds="TurnStatus"], [data-tool-anchor]';
+  function replyColumn(turn) {
+    const columns = /* @__PURE__ */ new Set();
+    for (const body of Array.from(turn.querySelectorAll(BODY_SEL))) {
+      const chrome = body.closest(NOT_BODY_SEL);
+      if (chrome && turn.contains(chrome)) continue;
+      if (body.parentElement === turn) return turn;
+      let el = body;
+      while (el.parentElement && el.parentElement !== turn) el = el.parentElement;
+      columns.add(el);
+    }
+    if (columns.size === 0) return null;
+    return columns.size === 1 ? [...columns][0] : turn;
+  }
   const ROW_SEL = '[data-testid="transcript-row"]';
   const ASSISTANT_SEL$1 = '[data-testid="assistant-message"]';
   const USER_SEL$1 = '[data-testid="user-message"]';
   const USER_TURN_SEL$1 = '[data-cds="UserMessage"]';
-  const ENGINE_ROOT_SEL$1 = "[data-transcript-engine-root]";
   const COMPOSER_SELECTORS$1 = [
     '[data-testid="code-prompt-input"]',
     '[data-cds="ChatComposer"] [contenteditable="true"]'
@@ -872,12 +891,12 @@
     /** 本文を持つ回答の行を出現順に全部返す（ツールだけの行には読むものが無い） */
     assistantTurns() {
       return Array.from(document.querySelectorAll(ASSISTANT_SEL$1)).filter(
-        (turn) => turn.querySelector(ENGINE_ROOT_SEL$1) !== null
+        (turn) => replyColumn(turn) !== null
       );
     }
     /** 回答の行から本文の列を取り出す。列の中のツール表示などは sanitize 側で読み飛ばす */
     contentOfTurn(turn) {
-      return this.columnOf(turn) ?? turn;
+      return replyColumn(turn) ?? turn;
     }
     userTurns() {
       return Array.from(document.querySelectorAll(USER_SEL$1)).map(
@@ -899,7 +918,7 @@
       const parts = this.cache.parts;
       reply.rows.forEach((row, i) => {
         const turn = row.querySelector(ASSISTANT_SEL$1);
-        const column = turn ? this.columnOf(turn) : null;
+        const column = turn ? replyColumn(turn) : null;
         if (!column) return;
         parts.set(rowIndex(row) ?? i, column.cloneNode(true));
       });
@@ -978,11 +997,6 @@
       if (ok) log("ClaudeCode", "probe ok", detail);
       else warn("ClaudeCode", "DOM を認識できません", detail);
       return { ok, detail };
-    }
-    columnOf(turn) {
-      var _a;
-      const column = (_a = turn.querySelector(ENGINE_ROOT_SEL$1)) == null ? void 0 : _a.parentElement;
-      return column && column !== turn ? column : null;
     }
     /**
      * 最後の質問の行より後ろにある回答の行を集める。
@@ -1078,8 +1092,6 @@
   const ASSISTANT_SEL = '[data-testid="assistant-message"]';
   const USER_SEL = '[data-testid="user-message"]';
   const USER_TURN_SEL = '[data-cds="UserMessage"]';
-  const ENGINE_ROOT_SEL = "[data-transcript-engine-root]";
-  const CONTENT_SELECTORS = ['[data-cds="Prose"]', "[data-perf-reply-text]", ".standard-markdown"];
   const COMPOSER_SELECTORS = [
     '[data-testid="chat-input"]',
     "[data-composer-editor]",
@@ -1106,14 +1118,7 @@
      * 列の中の検索・思考の表示（TurnStatus）は speech-sanitizer 側で読み飛ばす。
      */
     contentOfTurn(turn) {
-      var _a;
-      const column = (_a = turn.querySelector(ENGINE_ROOT_SEL)) == null ? void 0 : _a.parentElement;
-      if (column && column !== turn) return column;
-      for (const sel of CONTENT_SELECTORS) {
-        const hit = turn.querySelector(sel);
-        if (hit) return hit;
-      }
-      return turn;
+      return replyColumn(turn) ?? turn;
     }
     /**
      * 質問の発言を出現順に全部返す（任意の質問を指定して読ませる用）。
@@ -1156,7 +1161,7 @@
     isGenerating() {
       if (document.querySelector('[data-testid="chat-input-stop"]')) return true;
       if (document.querySelector(`${ASSISTANT_SEL}[data-is-streaming="true"]`)) return true;
-      if (document.querySelector('[data-testid="transcript-row"][data-perf-row-streaming="true"]')) return true;
+      if (document.querySelector('[data-perf-row-streaming="true"]')) return true;
       return false;
     }
     getComposer() {
