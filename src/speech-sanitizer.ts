@@ -75,6 +75,27 @@ export function extractSpeechText(root: Element, opts: SanitizeOptions): string 
 /** 1つのメッセージ内で何個目のブロックかを数えるための状態 */
 type WalkState = { blocks: number };
 
+// Mermaid の SVG には長い CSS も入る。表示用の文字だけを拾い、折り返しの
+// tspan はつないだまま、ラベルごとに区切る。
+function walkDiagram(el: Element, opts: SanitizeOptions, out: string[], state: WalkState): void {
+  if (isHidden(el)) return;
+  const style = (el as SVGElement).style;
+  if (style?.display === 'none' || style?.visibility === 'hidden') return;
+  const tag = el.localName;
+  if (['defs', 'title', 'desc', 'metadata', 'style', 'script', 'symbol', 'marker'].includes(tag)) return;
+
+  const label = tag === 'text' || tag === 'foreignObject';
+  if (label) out.push('\n');
+  for (const child of Array.from(el.childNodes)) {
+    if (tag === 'foreignObject' || (child.nodeType === Node.TEXT_NODE && (label || tag === 'tspan' || tag === 'textPath'))) {
+      walk(child, opts, out, state);
+    } else if (child.nodeType === Node.ELEMENT_NODE) {
+      walkDiagram(child as Element, opts, out, state);
+    }
+  }
+  if (label) out.push('\n');
+}
+
 function walk(node: Node, opts: SanitizeOptions, out: string[], state: WalkState): void {
   if (node.nodeType === Node.TEXT_NODE) {
     const t = replaceUrls(node.nodeValue ?? '', opts.urlMode);
@@ -84,9 +105,16 @@ function walk(node: Node, opts: SanitizeOptions, out: string[], state: WalkState
   if (node.nodeType !== Node.ELEMENT_NODE) return;
 
   const el = node as Element;
-  const tag = el.tagName;
+  const tag = el.tagName.toUpperCase();
 
   if (isHidden(el) || isCitation(el) || opts.site?.skip(el)) return;
+
+  if (tag === 'SVG') {
+    if (el.id.startsWith('chatgpt-mermaid-') || el.closest('[data-mermaid-render-status], .mermaid')) {
+      walkDiagram(el, opts, out, state);
+    }
+    return;
+  }
 
   // コード枠。言語名のラベル（python など）を読まないよう、中の pre だけを扱う。
   if (opts.site?.isCodeFrame(el)) {
@@ -139,7 +167,7 @@ function walk(node: Node, opts: SanitizeOptions, out: string[], state: WalkState
     return;
   }
 
-  if (tag === 'IMG' || tag === 'SVG' || tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE') return;
+  if (tag === 'IMG' || tag === 'BUTTON' || tag === 'SCRIPT' || tag === 'STYLE') return;
 
   const isBlock = BLOCK_TAGS.has(tag);
   if (isBlock) out.push('\n');

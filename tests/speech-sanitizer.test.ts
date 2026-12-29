@@ -155,6 +155,34 @@ describe('stripDecorations', () => {
 });
 
 describe('extractSpeechText', () => {
+  it('reads Mermaid labels in order, joining wrapped lines and skipping SVG internals', () => {
+    const root = dom(`<p>前</p><div data-mermaid-render-status="ready">
+      <svg id="chatgpt-mermaid-example" role="img">
+        <style>#example { font-family: sans-serif }</style>
+        <title>説明</title><defs><text>定義</text></defs>
+        <g class="node"><text><tspan><tspan>出発</tspan></tspan><tspan>する</tspan></text></g>
+        <g aria-hidden="true"><text>非表示</text></g>
+        <g class="node"><text>到着する</text></g>
+        <g class="edgeLabel"><text></text></g>
+      </svg></div><p>後</p>`);
+    expect(extractSpeechText(root, opts)).toBe('前\n出発する\n到着する\n後');
+  });
+
+  it('reads HTML labels inside Mermaid and ignores hidden labels', () => {
+    const root = dom(`<div data-mermaid-render-status="ready"><svg>
+      <foreignObject><div><span>準備</span></div></foreignObject>
+      <g style="display: none"><text>隠し文字</text></g>
+      <text>完了</text>
+    </svg></div>`);
+    expect(extractSpeechText(root, opts)).toBe('準備\n完了');
+  });
+
+  it('ignores decorative SVG and reads no code from an unfinished diagram', () => {
+    const root = dom(`先<svg><title>アイコン</title><style>css</style><text>飾り</text></svg>後
+      <svg id="chatgpt-mermaid-test"><style>css</style></svg>`);
+    expect(extractSpeechText(root, opts)).toBe('先後');
+  });
+
   it('reads paragraph text', () => {
     expect(extractSpeechText(dom('<p>こんにちは。</p><p>元気ですか。</p>'), opts))
       .toBe('こんにちは。\n元気ですか。');

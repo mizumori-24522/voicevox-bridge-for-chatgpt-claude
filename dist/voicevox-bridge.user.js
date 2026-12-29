@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.3.2
+// @version      1.3.3
 // @author       mizumori-24522
 // @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする。対談記事は聞き手と話し手を別々の声で読む
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
@@ -1414,6 +1414,23 @@
     walk(root, opts, parts, { blocks: 0 });
     return normalizeWhitespace(parts.join(""));
   }
+  function walkDiagram(el, opts, out, state) {
+    if (isHidden(el)) return;
+    const style = el.style;
+    if ((style == null ? void 0 : style.display) === "none" || (style == null ? void 0 : style.visibility) === "hidden") return;
+    const tag = el.localName;
+    if (["defs", "title", "desc", "metadata", "style", "script", "symbol", "marker"].includes(tag)) return;
+    const label = tag === "text" || tag === "foreignObject";
+    if (label) out.push("\n");
+    for (const child of Array.from(el.childNodes)) {
+      if (tag === "foreignObject" || child.nodeType === Node.TEXT_NODE && (label || tag === "tspan" || tag === "textPath")) {
+        walk(child, opts, out, state);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        walkDiagram(child, opts, out, state);
+      }
+    }
+    if (label) out.push("\n");
+  }
   function walk(node, opts, out, state) {
     var _a, _b;
     if (node.nodeType === Node.TEXT_NODE) {
@@ -1423,8 +1440,14 @@
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node;
-    const tag = el.tagName;
+    const tag = el.tagName.toUpperCase();
     if (isHidden(el) || isCitation(el) || ((_a = opts.site) == null ? void 0 : _a.skip(el))) return;
+    if (tag === "SVG") {
+      if (el.id.startsWith("chatgpt-mermaid-") || el.closest("[data-mermaid-render-status], .mermaid")) {
+        walkDiagram(el, opts, out, state);
+      }
+      return;
+    }
     if ((_b = opts.site) == null ? void 0 : _b.isCodeFrame(el)) {
       for (const pre of Array.from(el.querySelectorAll("pre"))) walk(pre, opts, out, state);
       return;
@@ -1470,7 +1493,7 @@ ${el.textContent ?? ""}
       }
       return;
     }
-    if (tag === "IMG" || tag === "SVG" || tag === "BUTTON" || tag === "SCRIPT" || tag === "STYLE") return;
+    if (tag === "IMG" || tag === "BUTTON" || tag === "SCRIPT" || tag === "STYLE") return;
     const isBlock = BLOCK_TAGS.has(tag);
     if (isBlock) out.push("\n");
     for (const child of Array.from(el.childNodes)) walk(child, opts, out, state);
