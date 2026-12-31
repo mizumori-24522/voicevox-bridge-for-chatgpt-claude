@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VOICEVOX Bridge for ChatGPT & Claude
 // @namespace    local.voicevox-bridge-for-chatgpt-claude
-// @version      1.3.3
+// @version      1.3.4
 // @author       mizumori-24522
 // @description  ChatGPT Web と Claude Web（Claude Code の claude.ai/code も）の回答を VOICEVOX で逐次読み上げする。対談記事は聞き手と話し手を別々の声で読む
 // @homepageURL  https://github.com/mizumori-24522/voicevox-bridge-for-chatgpt-claude
@@ -555,6 +555,8 @@
   const ASSISTANT_SEL$2 = '[data-message-author-role="assistant"]';
   const USER_SEL$2 = '[data-message-author-role="user"]';
   const USER_BUBBLE_SEL = "[data-user-message-bubble]";
+  const ROLE_HEADING_SEL = "[data-conversation-role]";
+  const FOLDED_SEL = '[data-history-section="disclosure"][data-open="false"]';
   const CONTENT_SELECTORS = [
     '[data-markdown-text-style="assistant-message"]',
     ".markdown",
@@ -563,10 +565,12 @@
     '[class*="prose"]'
   ];
   function unitRole(el) {
+    var _a;
     const key = el.getAttribute("data-content-search-unit-key") ?? "";
     if (key.endsWith(":assistant")) return "assistant";
     if (key.endsWith(":user")) return "user";
-    return null;
+    const role = (_a = el.querySelector(ROLE_HEADING_SEL)) == null ? void 0 : _a.getAttribute("data-conversation-role");
+    return role === "assistant" || role === "user" ? role : null;
   }
   function textKey(el) {
     return (el.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
@@ -575,9 +579,9 @@
     constructor(doc = document) {
       this.doc = doc;
     }
-    /** 会話の URL は /c/<id>。新規チャット（/）は会話未確定なので null */
+    /** 会話の URL は /c/<id> か /local/<id>。新規チャット（/）は会話未確定なので null */
     conversationKey(pathname) {
-      const m = pathname.match(/\/c\/([^/]+)/);
+      const m = pathname.match(/\/(?:c|local)\/([^/]+)/);
       return m ? m[1] : null;
     }
     getObserverRoot() {
@@ -592,7 +596,7 @@
     /** assistant の発言を出現順に全部返す（任意の回答を指定して読ませる用） */
     assistantTurns() {
       const units = this.units("assistant");
-      if (units.length > 0) return units;
+      if (units.length > 0) return units.filter((u) => u.closest(FOLDED_SEL) === null);
       return this.legacyTurns().filter(
         (t) => t.getAttribute("data-turn") === "assistant" || t.getAttribute("data-turn") === null && t.querySelector(ASSISTANT_SEL$2) !== null
       );
@@ -646,7 +650,8 @@
     getLatestUserMessageId() {
       const units = this.units("user");
       if (units.length > 0) {
-        const text = textKey(units[units.length - 1]);
+        const unit = units[units.length - 1];
+        const text = textKey(this.contentOfUserTurn(unit)) || textKey(unit);
         return text ? `user:${text}` : null;
       }
       const turn = this.lastLegacyTurn("user");
@@ -658,12 +663,14 @@
      * ターンの鍵（unit-key）は fallback-turn-N → UUID と途中で変わるので使わない。
      */
     unitMessageId(unit) {
-      var _a, _b;
+      var _a, _b, _c;
       const ids = (_a = unit.getAttribute("data-chatgpt-search-message-ids")) == null ? void 0 : _a.trim();
       if (ids) return `msg:${ids.split(/\s+/)[0]}`;
       const sel = unit.querySelector("[data-chatgpt-selection-message-id]");
       const selId = (_b = sel == null ? void 0 : sel.getAttribute("data-chatgpt-selection-message-id")) == null ? void 0 : _b.trim();
       if (selId) return `msg:${selId}`;
+      const historyId = (_c = unit.getAttribute("data-history-message-id")) == null ? void 0 : _c.trim();
+      if (historyId) return `msg:${historyId}`;
       return null;
     }
     stableUnitTurnId(unit) {
@@ -2837,8 +2844,9 @@ details summary { cursor: pointer; opacity: .8; font-size: 11px; }
       } catch {
       }
     }
+    /** /local/ のチャットは作りが違い、フレームでの読み直しを確かめていないので対象にしない */
     get available() {
-      return this.adapter.conversationKey(location.pathname) !== null;
+      return !location.pathname.startsWith("/local/") && this.adapter.conversationKey(location.pathname) !== null;
     }
     get active() {
       var _a;
