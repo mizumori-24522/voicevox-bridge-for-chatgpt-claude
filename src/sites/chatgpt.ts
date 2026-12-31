@@ -20,6 +20,14 @@ import type { AssistantMessage, Site, SiteAdapter } from './types';
  *   旧来の data-turn / data-message-author-role は一切無い。
  *   質問側にはメッセージ ID が付いていない。
  *
+ * ■ 2026-12-31 に確認した構造（URL が /local/<id> のチャット）
+ *   unit-key が「<ターン>:<メッセージID>」で、末尾に assistant / user が付かない。
+ *   役割は、中の見出し <h4 data-conversation-role="assistant"> に書かれている。
+ *     <div data-history-message-id="<ID>" data-content-search-unit-key="<ターン>:<ID>">
+ *   1 つのターンに assistant が何個も並ぶ。最後の 1 つが答えで、手前は作業中の途中経過。
+ *   途中経過は、答えが出ると data-history-section="disclosure" data-open="false" の中に畳まれる。
+ *   質問の吹き出しの横に時刻が付くので、質問の見分けには吹き出しの本文だけを使う。
+ *
  * ■ 2026-09-15 に確認した構造（旧）
  *   <section data-turn="assistant" data-turn-id="<uuid>">
  *     <div data-message-author-role="assistant" data-message-id="<uuid>">
@@ -37,6 +45,9 @@ const TURN_FALLBACK_SEL = '[data-testid^="conversation-turn-"]';
 const ASSISTANT_SEL = '[data-message-author-role="assistant"]';
 const USER_SEL = '[data-message-author-role="user"]';
 const USER_BUBBLE_SEL = '[data-user-message-bubble]';
+const ROLE_HEADING_SEL = '[data-conversation-role]';
+/** 答えが出たあとに畳まれた、作業中の途中経過 */
+const FOLDED_SEL = '[data-history-section="disclosure"][data-open="false"]';
 const CONTENT_SELECTORS = [
   '[data-markdown-text-style="assistant-message"]',
   '.markdown',
@@ -45,12 +56,13 @@ const CONTENT_SELECTORS = [
   '[class*="prose"]',
 ];
 
-/** 新構造の発言単位の役割。unit-key の末尾（…:assistant / …:user）で判定する */
+/** 新構造の発言単位の役割。unit-key の末尾（…:assistant / …:user）、無ければ中の見出しで判定する */
 function unitRole(el: Element): Role | null {
   const key = el.getAttribute('data-content-search-unit-key') ?? '';
   if (key.endsWith(':assistant')) return 'assistant';
   if (key.endsWith(':user')) return 'user';
-  return null;
+  const role = el.querySelector(ROLE_HEADING_SEL)?.getAttribute('data-conversation-role');
+  return role === 'assistant' || role === 'user' ? role : null;
 }
 
 /** 質問の同一性を本文で表す。新構造では質問に ID が無く、ターンの鍵も途中で差し替わるため */
@@ -61,9 +73,9 @@ function textKey(el: Element): string {
 export class ChatGptAdapter implements SiteAdapter {
   constructor(private readonly doc: Document = document) {}
 
-  /** 会話の URL は /c/<id>。新規チャット（/）は会話未確定なので null */
+  /** 会話の URL は /c/<id> か /local/<id>。新規チャット（/）は会話未確定なので null */
   conversationKey(pathname: string): string | null {
-    const m = pathname.match(/\/c\/([^/]+)/);
+    const m = pathname.match(/\/(?:c|local)\/([^/]+)/);
     return m ? m[1] : null;
   }
 
@@ -81,7 +93,8 @@ export class ChatGptAdapter implements SiteAdapter {
   /** assistant の発言を出現順に全部返す（任意の回答を指定して読ませる用） */
   assistantTurns(): HTMLElement[] {
     const units = this.units('assistant');
-    if (units.length > 0) return units;
+    // 畳まれた途中経過は画面に見えないので、ボタンも「続けて読む」も対象にしない
+    if (units.length > 0) return units.filter((u) => u.closest(FOLDED_SEL) === null);
     return this.legacyTurns().filter(
       (t) =>
         t.getAttribute('data-turn') === 'assistant' ||
@@ -145,7 +158,8 @@ export class ChatGptAdapter implements SiteAdapter {
   getLatestUserMessageId(): string | null {
     const units = this.units('user');
     if (units.length > 0) {
-      const text = textKey(units[units.length - 1]);
+      const unit = units[units.length - 1];
+      const text = textKey(this.contentOfUserTurn(unit)) || textKey(unit);
       return text ? `user:${text}` : null;
     }
 
@@ -164,6 +178,8 @@ export class ChatGptAdapter implements SiteAdapter {
     const sel = unit.querySelector('[data-chatgpt-selection-message-id]');
     const selId = sel?.getAttribute('data-chatgpt-selection-message-id')?.trim();
     if (selId) return `msg:${selId}`;
+    const historyId = unit.getAttribute('data-history-message-id')?.trim();
+    if (historyId) return `msg:${historyId}`;
     return null;
   }
 

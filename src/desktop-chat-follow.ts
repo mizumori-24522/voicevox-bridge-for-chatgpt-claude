@@ -23,8 +23,9 @@ export class DesktopChatFollow {
     }
   }
 
+  /** /local/ のチャットは作りが違い、フレームでの読み直しを確かめていないので対象にしない */
   get available(): boolean {
-    return this.adapter.conversationKey(location.pathname) !== null;
+    return !location.pathname.startsWith('/local/') && this.adapter.conversationKey(location.pathname) !== null;
   }
 
   get active(): boolean {
